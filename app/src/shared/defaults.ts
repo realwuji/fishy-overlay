@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
     showDepth: true, showWinPct: true, opacity: 0.94, scale: 1, compact: false,
   },
   engine: { threads: 2, hashMb: 128, multiPv: 3, depthLimit: null, moveTimeMs: null, skillLevel: null, auto: true, minDisplayDepth: 12 },
-  capture: { fps: 8, targetId: null, pieceSet: 'default' },
+  capture: { fps: 8, targetId: null },
   theme: { mode: 'dark', accent: '#22d3b0', uiScale: 1, reduceMotion: false },
   hotkeys: {
     toggleOverlay: 'Alt+Space', toggleHud: 'Alt+H', cycleArrows: 'Alt+A', recalibrate: 'Alt+R', peek: 'Alt+X',

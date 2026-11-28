@@ -41,6 +41,8 @@ use serde::{Deserialize, Serialize};
 pub enum Site {
     ChessCom,
     Lichess,
+    /// chess.com's blue board theme with the RoChess piece artwork.
+    RoChess,
     Generic,
 }
 
@@ -99,7 +101,7 @@ const LICHESS_PRIORS: &[Prior] = &[
 
 fn priors_for(site: Site) -> Vec<&'static Prior> {
     match site {
-        Site::ChessCom => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
+        Site::ChessCom | Site::RoChess => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
         Site::Lichess => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).collect(),
         Site::Generic => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
     }

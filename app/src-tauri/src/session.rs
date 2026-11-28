@@ -447,7 +447,7 @@ impl Worker {
 
     /// Pick the templates for the configured site: saved calibration first, else built-in.
     fn reload_templates(&mut self) {
-        match templates::resolve(&self.data_dir, self.cfg.site, self.cfg.capture.piece_set) {
+        match templates::resolve(&self.data_dir, self.cfg.site) {
             Some((t, source)) => self.install_templates(t, source),
             None => {
                 self.templates = None;
@@ -1090,7 +1090,7 @@ impl Worker {
                 None => self.recover_engine("engine is not running"),
             }
         }
-        if new.site != old.site || new.capture.piece_set != old.capture.piece_set {
+        if new.site != old.site {
             self.reload_templates();
             self.pipeline = BoardPipeline::new(new.capture.orientation);
             self.set_orient_status(None);

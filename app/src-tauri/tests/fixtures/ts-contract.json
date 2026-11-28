@@ -189,8 +189,7 @@
     },
     "capture": {
       "fps": 8,
-      "targetId": null,
-      "pieceSet": "default"
+      "targetId": null
     },
     "theme": {
       "mode": "dark",

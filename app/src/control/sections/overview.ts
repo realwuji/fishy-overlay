@@ -348,17 +348,13 @@ export function overviewSection(): HTMLElement {
     statusCard(),
     card({ title: 'What to watch' },
       field('Capture target', inTauri() ? 'Choose the screen or the browser window that shows your board.' : 'Choose the screen or browser window that shows your board. (Preview mode lists sample targets.)', targetSelect(), { stack: true }),
-      field('Site preset', 'Board detection is tuned per site. chess.com themes are fully tuned; others use the general detector for now.',
-        segmented(site as Bind<'chessCom' | 'lichess' | 'generic'>, [
+      field('Site preset', 'Board detection is tuned per site. chess.com and RoChess themes are fully tuned; others use the general detector for now.',
+        segmented(site as Bind<'chessCom' | 'lichess' | 'roChess' | 'generic'>, [
           { value: 'chessCom', label: 'chess.com', title: 'Tuned for chess.com board and piece themes' },
           { value: 'lichess', label: 'lichess', title: 'Uses the general detector. Tuning is coming.' },
+          { value: 'roChess', label: 'RoChess', title: 'chess.com blue board theme with the RoChess pieces' },
           { value: 'generic', label: 'Other', title: 'General detector for any board' },
-        ])),
-      field('Piece set', 'chess.com boards: pick the artwork your board uses. RoChess is the blue board theme. Your own calibration, if saved, still takes precedence.',
-        segmented(at<string>('capture.pieceSet') as Bind<'default' | 'rochess'>, [
-          { value: 'default', label: 'Default', title: 'The chess.com default pieces' },
-          { value: 'rochess', label: 'RoChess', title: 'Pieces for the blue board theme' },
-        ]), { hidden: () => site.get() !== 'chessCom' })),
+        ]))),
     calibrateCard(),
     permissionCard(),
     overlayCard(),

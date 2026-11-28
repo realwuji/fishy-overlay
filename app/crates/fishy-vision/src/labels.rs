@@ -115,18 +115,20 @@ impl LabelSet {
     }
 }
 
-/// Label masks bundled for a site's default look (chess.com only).
+/// Label masks bundled for a site's default look (chess.com and RoChess).
 fn builtin_labels(site: Site) -> Option<&'static LabelSet> {
     static CHESSCOM: OnceLock<Option<LabelSet>> = OnceLock::new();
-    match site {
-        Site::ChessCom => CHESSCOM
-            .get_or_init(|| {
-                let data = serde_json::from_str(include_str!("builtin/chesscom.json")).ok()?;
-                LabelSet::parse(&data)
-            })
-            .as_ref(),
-        Site::Lichess | Site::Generic => None,
-    }
+    static ROCHESS: OnceLock<Option<LabelSet>> = OnceLock::new();
+    let (cell, json) = match site {
+        Site::ChessCom => (&CHESSCOM, include_str!("builtin/chesscom.json")),
+        Site::RoChess => (&ROCHESS, include_str!("builtin/rochess.json")),
+        Site::Lichess | Site::Generic => return None,
+    };
+    cell.get_or_init(|| {
+        let data = serde_json::from_str(json).ok()?;
+        LabelSet::parse(&data)
+    })
+    .as_ref()
 }
 
 // ---------------------------------------------------------------------------

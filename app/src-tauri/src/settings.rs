@@ -13,7 +13,7 @@
 //! app from starting: it is moved aside to `settings.json.bak` and defaults are
 //! used. Values read from disk (or from the UI) are validated and clamped.
 
-use fishy_vision::{OrientationMode, PieceSet, Site};
+use fishy_vision::{OrientationMode, Site};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -80,19 +80,8 @@ pub struct CaptureSettings {
         skip_serializing_if = "is_auto"
     )]
     pub orientation: OrientationMode,
-    /// Bundled piece artwork for chess.com boards: `default` or `rochess`. Unknown values mean `default`.
-    #[serde(default, deserialize_with = "lenient_piece_set")]
-    pub piece_set: PieceSet,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
-}
-
-fn lenient_piece_set<'de, D: Deserializer<'de>>(d: D) -> Result<PieceSet, D::Error> {
-    let v = Value::deserialize(d)?;
-    Ok(match v.as_str() {
-        Some("rochess") => PieceSet::RoChess,
-        _ => PieceSet::Default,
-    })
 }
 
 fn is_auto(m: &OrientationMode) -> bool {
@@ -231,7 +220,7 @@ pub fn default_json() -> Value {
             "depthLimit": null, "moveTimeMs": null, "skillLevel": null,
             "auto": true, "minDisplayDepth": 12
         },
-        "capture": { "fps": 8, "targetId": null, "pieceSet": "default" },
+        "capture": { "fps": 8, "targetId": null },
         "theme": { "mode": "dark", "accent": "#22d3b0", "uiScale": 1, "reduceMotion": false },
         "hotkeys": {
             "toggleOverlay": "Alt+Space", "toggleHud": "Alt+H",

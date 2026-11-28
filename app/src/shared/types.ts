@@ -91,8 +91,7 @@ export interface CaptureTarget {
 export type ArrowStyle = 'classic' | 'slim' | 'dotted' | 'pill';
 export type Corner = 'tl' | 'tr' | 'bl' | 'br';
 export type PeekMode = 'off' | 'hold' | 'toggle';
-export type PieceSet = 'default' | 'rochess';
-export type Site = 'chessCom' | 'lichess' | 'generic';
+export type Site = 'chessCom' | 'lichess' | 'roChess' | 'generic';
 
 export interface ClassStyle { enabled: boolean; label: string; color: string; icon: string; }
 export interface TagStyle { enabled: boolean; label: string; color: string; icon: string; }
@@ -143,9 +142,8 @@ export interface Settings {
     /** Don't show arrows/labels until the search reached this depth (0 = always). */
     minDisplayDepth?: number;
   };
-  /** `pieceSet`: bundled chess.com piece artwork (`rochess` = the blue board theme). */
   /** `orientation`: which colour is at the bottom of the screen. Absent = 'auto' (detected). */
-  capture: { fps: number; targetId: string | null; orientation?: 'auto' | 'white' | 'black'; pieceSet: PieceSet };
+  capture: { fps: number; targetId: string | null; orientation?: 'auto' | 'white' | 'black' };
   theme: { mode: 'dark' | 'light' | 'system'; accent: string; uiScale: number; reduceMotion: boolean };
   hotkeys: { toggleOverlay: string; toggleHud: string; cycleArrows: string; recalibrate: string; peek: string };
   /** Screen-share privacy. */
