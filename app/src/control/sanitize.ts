@@ -182,6 +182,7 @@ export function sanitize(raw: unknown): Settings {
     capture: {
       fps: num(cp.fps, 1, 30, D.capture.fps, true),
       targetId: typeof cp.targetId === 'string' ? cp.targetId : null,
+      pieceSet: oneOf(cp.pieceSet, ['default', 'rochess'] as const, D.capture.pieceSet),
     },
     theme: {
       mode: oneOf(th.mode, ['dark', 'light', 'system'] as const, D.theme.mode),

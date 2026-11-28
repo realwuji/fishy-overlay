@@ -53,6 +53,16 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Which bundled piece artwork a chess.com board uses. `Default` is the chess.com default set;
+/// `RoChess` is the artwork of the blue board theme (Lichess and other sets still need calibration).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PieceSet {
+    #[default]
+    Default,
+    RoChess,
+}
+
 /// 64 chars, index 0 = a8 ... index 63 = h1 in FEN order for WHITE-at-bottom
 /// orientation (always normalised to board coordinates, never screen coordinates).
 /// 'PNBRQK' white, 'pnbrqk' black, '.' empty, '?' unknown.
@@ -80,10 +90,16 @@ impl Templates {
     /// are matched scale- and theme-independently like learned templates. The Lichess set is the
     /// default (cburnett) pieces; other sites and piece sets still need calibration.
     pub fn builtin(site: Site) -> Option<Templates> {
-        let json = match site {
-            Site::ChessCom => include_str!("builtin/chesscom.json"),
-            Site::Lichess => include_str!("builtin/lichess.json"),
-            Site::Generic => return None,
+        Self::builtin_set(site, PieceSet::Default)
+    }
+
+    /// Bundled templates for a site and piece set (`None` when the set has no bundle for the site).
+    pub fn builtin_set(site: Site, set: PieceSet) -> Option<Templates> {
+        let json = match (site, set) {
+            (Site::ChessCom, PieceSet::Default) => include_str!("builtin/chesscom.json"),
+            (Site::ChessCom, PieceSet::RoChess) => include_str!("builtin/rochess.json"),
+            (Site::Lichess, PieceSet::Default) => include_str!("builtin/lichess.json"),
+            _ => return None,
         };
         let data = serde_json::from_str(json).ok()?;
         let t = Templates { data };

@@ -353,7 +353,12 @@ export function overviewSection(): HTMLElement {
           { value: 'chessCom', label: 'chess.com', title: 'Tuned for chess.com board and piece themes' },
           { value: 'lichess', label: 'lichess', title: 'Uses the general detector. Tuning is coming.' },
           { value: 'generic', label: 'Other', title: 'General detector for any board' },
-        ]))),
+        ])),
+      field('Piece set', 'chess.com boards: pick the artwork your board uses. RoChess is the blue board theme. Your own calibration, if saved, still takes precedence.',
+        segmented(at<string>('capture.pieceSet') as Bind<'default' | 'rochess'>, [
+          { value: 'default', label: 'Default', title: 'The chess.com default pieces' },
+          { value: 'rochess', label: 'RoChess', title: 'Pieces for the blue board theme' },
+        ]), { hidden: () => site.get() !== 'chessCom' })),
     calibrateCard(),
     permissionCard(),
     overlayCard(),

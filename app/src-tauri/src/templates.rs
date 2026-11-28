@@ -4,7 +4,7 @@
 //! they never contain captured frames or image data.
 
 use crate::settings::atomic_write;
-use fishy_vision::{Site, Templates};
+use fishy_vision::{PieceSet, Site, Templates};
 use std::path::{Path, PathBuf};
 
 pub fn path_for(dir: &Path, site: Site) -> PathBuf {
@@ -52,11 +52,11 @@ pub fn site_name(site: Site) -> &'static str {
 }
 
 /// Saved calibration if any, otherwise the bundled templates for `site`.
-pub fn resolve(dir: &Path, site: Site) -> Option<(Templates, Source)> {
+pub fn resolve(dir: &Path, site: Site, set: PieceSet) -> Option<(Templates, Source)> {
     if let Some(t) = load(dir, site) {
         return Some((t, Source::User));
     }
-    Templates::builtin(site).map(|t| (t, Source::BuiltIn))
+    Templates::builtin_set(site, set).map(|t| (t, Source::BuiltIn))
 }
 
 pub fn save(dir: &Path, site: Site, templates: &Templates) -> Result<(), String> {
@@ -97,15 +97,15 @@ mod tests {
     #[test]
     fn saved_calibration_beats_builtin() {
         let dir = TempDir::new("templates-resolve");
-        let (_, src) = resolve(dir.path(), Site::ChessCom).expect("builtin chess.com");
+        let (_, src) = resolve(dir.path(), Site::ChessCom, PieceSet::Default).expect("builtin chess.com");
         assert_eq!(src, Source::BuiltIn);
-        assert_eq!(resolve(dir.path(), Site::Lichess).map(|(_, s)| s), Some(Source::BuiltIn));
-        assert!(resolve(dir.path(), Site::Generic).is_none());
+        assert_eq!(resolve(dir.path(), Site::Lichess, PieceSet::Default).map(|(_, s)| s), Some(Source::BuiltIn));
+        assert!(resolve(dir.path(), Site::Generic, PieceSet::Default).is_none());
         let t = Templates {
             data: serde_json::json!({ "k": [1] }),
         };
         save(dir.path(), Site::ChessCom, &t).unwrap();
-        let (got, src) = resolve(dir.path(), Site::ChessCom).unwrap();
+        let (got, src) = resolve(dir.path(), Site::ChessCom, PieceSet::Default).unwrap();
         assert_eq!(src, Source::User);
         assert_eq!(got.data, t.data);
         assert_eq!(
@@ -123,11 +123,19 @@ mod tests {
             data: serde_json::json!({ "k": [1] }),
         };
         save(dir.path(), Site::Lichess, &t).unwrap();
-        assert_eq!(resolve(dir.path(), Site::Lichess).unwrap().1, Source::User);
+        assert_eq!(resolve(dir.path(), Site::Lichess, PieceSet::Default).unwrap().1, Source::User);
         reset(dir.path(), Site::Lichess).unwrap();
         reset(dir.path(), Site::Lichess).unwrap();
-        assert_eq!(resolve(dir.path(), Site::Lichess).unwrap().1, Source::BuiltIn);
-        assert!(resolve(dir.path(), Site::Generic).is_none());
+        assert_eq!(resolve(dir.path(), Site::Lichess, PieceSet::Default).unwrap().1, Source::BuiltIn);
+        assert!(resolve(dir.path(), Site::Generic, PieceSet::Default).is_none());
+    }
+
+    #[test]
+    fn rochess_is_a_bundled_chesscom_set() {
+        let dir = TempDir::new("templates-rochess");
+        let (_, src) = resolve(dir.path(), Site::ChessCom, PieceSet::RoChess).expect("rochess builtin");
+        assert_eq!(src, Source::BuiltIn);
+        assert!(Templates::builtin_set(Site::Lichess, PieceSet::RoChess).is_none());
     }
 
     #[test]
