@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+  pull_request:
+    paths: ['engine/**', '.github/workflows/windows.yml']   # engine bumps (Dependabot) get built and smoke-tested
 
 permissions:
   contents: read
