@@ -240,6 +240,57 @@ fn into_frame(
     }
 }
 
+/// Fishy's own overlay window (macOS window number), or 0. While set, monitor captures leave it
+/// out, so the arrows and badges Fishy draws never end up in the picture it reads pieces from
+/// (an arrow over a square would otherwise be misread and feed back into the analysis).
+static EXCLUDED_WINDOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Leave this window out of monitor captures (0 = none). Call when the overlay is shown/hidden.
+pub fn exclude_window_from_capture(window_number: u32) {
+    EXCLUDED_WINDOW.store(window_number, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // same CoreGraphics API xcap uses; ScreenCaptureKit is the long-term replacement
+mod below {
+    //! Monitor capture of everything below one window (`CGWindowListCreateImage` with
+    //! `OptionOnScreenBelowWindow`), converted to RGBA like xcap does.
+    use image::RgbaImage;
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{
+        CGDataProvider, CGImage, CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption,
+    };
+
+    /// `rect` is in global display points (top-left origin).
+    pub fn capture(x: f64, y: f64, w: f64, h: f64, below_window: u32) -> Option<RgbaImage> {
+        let rect = CGRect::new(CGPoint::new(x, y), CGSize::new(w, h));
+        {
+            let img = CGWindowListCreateImage(
+                rect,
+                CGWindowListOption::OptionOnScreenBelowWindow,
+                below_window,
+                CGWindowImageOption::Default,
+            )?;
+            let width = CGImage::width(Some(&img));
+            let height = CGImage::height(Some(&img));
+            let bpr = CGImage::bytes_per_row(Some(&img));
+            if width == 0 || height == 0 || bpr < width * 4 {
+                return None;
+            }
+            let provider = CGImage::data_provider(Some(&img));
+            let data = CGDataProvider::data(provider.as_deref())?.to_vec();
+            let mut buf = Vec::with_capacity(width * height * 4);
+            for row in data.chunks_exact(bpr).take(height) {
+                buf.extend_from_slice(&row[..width * 4]);
+            }
+            for px in buf.chunks_exact_mut(4) {
+                px.swap(0, 2); // BGRA -> RGBA
+            }
+            RgbaImage::from_raw(width as u32, height as u32, buf)
+        }
+    }
+}
+
 /// Capture one target. The returned frame is RGBA with the logical desktop
 /// origin and the effective device-pixel scale of the capture.
 pub fn grab(target_id: &str) -> Result<Frame, VisionError> {
@@ -256,6 +307,21 @@ pub fn grab(target_id: &str) -> Result<Frame, VisionError> {
                 .find(|m| m.id().map(|i| i == n).unwrap_or(false))
                 .ok_or_else(|| VisionError::TargetNotFound(target_id.to_string()))?;
             let t = monitor_target(&m)?;
+            #[cfg(target_os = "macos")]
+            {
+                let own = EXCLUDED_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+                if own != 0
+                    && let Some(img) = below::capture(
+                        t.x as f64,
+                        t.y as f64,
+                        t.width as f64,
+                        t.height as f64,
+                        own,
+                    )
+                {
+                    return Ok(into_frame(img, (t.x, t.y), t.width, t.scale));
+                }
+            }
             let img = m.capture_image().map_err(map_err)?;
             Ok(into_frame(img, (t.x, t.y), t.width, t.scale))
         }

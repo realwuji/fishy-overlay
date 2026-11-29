@@ -172,12 +172,16 @@ impl Overlay {
                 let _ = w.show();
                 let _ = w.set_always_on_top(true);
                 #[cfg(target_os = "macos")]
-                macos::configure(&w, click);
+                {
+                    macos::configure(&w, click);
+                    fishy_vision::exclude_window_from_capture(macos::window_number(&w));
+                }
                 if let Some(r) = rect {
                     let _ = app.emit(EVT_OVERLAY_GEOMETRY, r);
                 }
             } else {
                 let _ = w.hide();
+                fishy_vision::exclude_window_from_capture(0);
             }
             #[cfg(not(target_os = "macos"))]
             let _ = click;
@@ -216,6 +220,17 @@ mod macos {
 
     /// Pop-up-menu window level: above normal and floating windows and the menu bar.
     const OVERLAY_LEVEL: isize = 101;
+
+    /// The overlay's window-server number (0 if unknown). Must be called on the main thread.
+    pub fn window_number(window: &WebviewWindow) -> u32 {
+        let Ok(ptr) = window.ns_window() else { return 0 };
+        if ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: as in `configure`.
+        let ns: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+        u32::try_from(ns.windowNumber()).unwrap_or(0)
+    }
 
     /// Must be called on the main thread.
     pub fn configure(window: &WebviewWindow, ignore_mouse: bool) {
