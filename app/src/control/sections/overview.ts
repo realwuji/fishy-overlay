@@ -1,5 +1,6 @@
 import { inTauri } from '../../shared/ipc';
-import type { CaptureTarget, SessionPhase } from '../../shared/types';
+import type { CaptureTarget, SessionPhase, Site } from '../../shared/types';
+import { BOARD_THEMES } from '../preview';
 import {
   analysisStore, boardStore, calibrate, calibrateFromPosition, resetPieces, currentPhase, startingStore, targetsLoadingStore, openPermissionSettings, overlayStore, redetect, refreshTargets, requestPermission,
   resumeFromFen, setOverlayEditable, setOverlayVisible, startSession, statusStore, stopSession, targetsStore,
@@ -131,7 +132,7 @@ function stepper(): HTMLElement {
       h('span', { class: 'st-body' }, h('strong', null, st.title), text));
     return { root, mark, text, st, i };
   });
-  const list = h('ol', { class: 'stepper', 'aria-label': 'Start-up progress' }, nodes.map((n) => n.root));
+  const list = h('ol', { class: 'flow', 'aria-label': 'Start-up progress' }, nodes.map((n) => n.root));
 
   // Engine facts: shown as soon as they are known.
   const facts = h('div', { class: 'facts' });
@@ -179,11 +180,13 @@ function stepper(): HTMLElement {
   boardStore.subscribe(render);
   analysisStore.subscribe(render);
   reg(render);
-  return h('div', { class: 'stepper-wrap' }, list, facts);
+  return h('div', { class: 'flow-wrap' }, list, facts);
 }
 
 function statusCard(): HTMLElement {
   const pill = h('span', { class: 'pill' });
+  const orb = h('span', { class: 'orb', 'aria-hidden': 'true' }, h('i'), h('i'), h('b'));
+  const title = h('h3', { class: 'status-title' });
   const msg = h('p', { class: 'status-msg' });
   const chips = h('div', { class: 'chips' });
   const startBtn = h('button', { type: 'button', class: 'btn primary lg', onclick: () => { void (statusStore.get().running ? stopSession() : startSession()); } });
@@ -198,6 +201,10 @@ function statusCard(): HTMLElement {
     const loading = s.running && phase !== 'ready' && phase !== 'idle';
     pill.className = `pill ${s.running ? (loading ? 'busy' : 'live') : starting ? 'busy' : 'idle'}`;
     pill.replaceChildren(loading || starting ? spinner(12) : h('span', { class: 'dot' }), starting ? 'Starting' : loading ? 'Getting ready' : s.running ? 'Running' : 'Stopped');
+    const mode = starting || loading ? 'busy' : s.running ? 'live' : 'idle';
+    orb.dataset.state = mode;
+    hero.dataset.state = mode;
+    title.textContent = starting ? 'Starting up' : loading ? 'Getting ready' : s.running ? 'Watching your game' : 'Ready when you are';
     msg.textContent = s.message ?? (starting ? phaseMessage('startingEngine') : s.running ? phaseMessage(phase) : phaseMessage('idle'));
     chips.replaceChildren(
       h('span', { class: `chip ${s.permission ? 'ok' : 'warn'}` }, s.permission ? 'Screen access granted' : 'Needs screen recording permission'),
@@ -206,6 +213,7 @@ function statusCard(): HTMLElement {
         !b.geometry ? 'No board yet' : b.state === 'tracking' ? 'Board tracked' : b.state === 'lost' ? 'Board lost' : 'Board found'));
     const t = trackingInfo(s.running);
     state.className = `state-row ${t.tone}`;
+    state.hidden = !s.running; // idle: the headline already says what to do
     state.replaceChildren(h('span', { class: 'dot' }), h('div', null, h('strong', null, t.label), h('p', { class: 'help' }, t.guide)));
     startBtn.replaceChildren(starting ? spinner(16) : icon(s.running ? 'stop' : 'play', 16), h('span', null, starting ? 'Starting...' : s.running ? 'Stop session' : 'Start session'));
     startBtn.classList.toggle('stop', s.running && !starting);
@@ -215,15 +223,17 @@ function statusCard(): HTMLElement {
     hint.replaceChildren(...(ok || s.running ? [] : ['Acknowledge the fair-play notice to enable Start. ', h('button', { type: 'button', class: 'link', onclick: () => openFairPlay(true) }, 'Open notice')]));
     hint.hidden = ok || s.running;
   };
+  const hero = card({ cls: 'hero' },
+    h('div', { class: 'hero-row' },
+      orb,
+      h('div', { class: 'hero-text' }, h('div', { class: 'hero-top' }, title, pill), msg),
+      h('div', { class: 'hero-cta' }, startBtn)),
+    chips, steps, state, hint);
   reg(render);
   statusStore.subscribe(render);
   boardStore.subscribe(render);
   startingStore.subscribe(render);
-  return card({ cls: 'hero' },
-    h('div', { class: 'hero-row' },
-      h('div', { class: 'hero-text' }, pill, msg),
-      h('div', { class: 'hero-cta' }, startBtn)),
-    chips, steps, state, hint);
+  return hero;
 }
 
 function calibrateCard(): HTMLElement {
@@ -341,20 +351,54 @@ function hotkeyCard(): HTMLElement {
   return card({ title: 'Hotkey cheat sheet', actions: button('Edit', () => navigate('capture'), { cls: 'sm ghost' }) }, list);
 }
 
+const SITE_TILES: { value: Site; label: string; sub: string; title: string }[] = [
+  { value: 'chessCom', label: 'chess.com', sub: 'Default pieces', title: 'Tuned for chess.com board and piece themes' },
+  { value: 'lichess', label: 'lichess', sub: 'Default pieces', title: 'Tuned for the default Lichess board and pieces' },
+  { value: 'roChess', label: 'RoChess', sub: 'Roblox', title: 'The RoChess game on Roblox' },
+  { value: 'generic', label: 'Other', sub: 'Any board', title: 'General detector for any board. Needs one calibration.' },
+];
+
+/** Site preset as a row of small boards in each site's own colours. */
+function siteTiles(): HTMLElement {
+  const b: Bind<Site> = at('site');
+  const btns = SITE_TILES.map((t) => {
+    const th = BOARD_THEMES[t.value];
+    return h('button', {
+      type: 'button', class: 'site-tile', role: 'radio', title: t.title, onclick: () => b.set(t.value),
+      style: `--l:${th.light};--d:${th.dark}`,
+    }, h('span', { class: 'site-board', 'aria-hidden': 'true' }), h('span', { class: 'site-name' }, t.label), h('span', { class: 'site-sub' }, t.sub),
+    h('span', { class: 'site-check', 'aria-hidden': 'true' }, icon('check', 12)));
+  });
+  const root = h('div', {
+    class: 'site-tiles', role: 'radiogroup', 'data-ctl': '', 'aria-label': 'Site preset',
+    onkeydown: (e: KeyboardEvent) => {
+      const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      const i = (SITE_TILES.findIndex((x) => x.value === b.get()) + dir + SITE_TILES.length) % SITE_TILES.length;
+      b.set(SITE_TILES[i].value);
+      btns[i].focus();
+    },
+  }, btns);
+  reg(() => {
+    const cur = b.get();
+    btns.forEach((el, i) => {
+      const on = SITE_TILES[i].value === cur;
+      el.setAttribute('aria-checked', String(on));
+      el.tabIndex = on ? 0 : -1;
+      el.classList.toggle('on', on);
+    });
+  });
+  return root;
+}
+
 export function overviewSection(): HTMLElement {
-  const site: Bind<string> = at('site');
   return sectionShell(
     { id: 'overview', title: 'Overview', desc: 'Start a session and point Fishy at your board. Calibrate only for other piece sets.', icon: 'overview' },
     statusCard(),
     card({ title: 'What to watch' },
       field('Capture target', inTauri() ? 'Choose the screen or the browser window that shows your board.' : 'Choose the screen or browser window that shows your board. (Preview mode lists sample targets.)', targetSelect(), { stack: true }),
-      field('Site preset', 'Board detection is tuned per site. chess.com and RoChess themes are fully tuned; others use the general detector for now.',
-        segmented(site as Bind<'chessCom' | 'lichess' | 'roChess' | 'generic'>, [
-          { value: 'chessCom', label: 'chess.com', title: 'Tuned for chess.com board and piece themes' },
-          { value: 'lichess', label: 'lichess', title: 'Uses the general detector. Tuning is coming.' },
-          { value: 'roChess', label: 'RoChess', title: 'chess.com blue board theme with the RoChess pieces' },
-          { value: 'generic', label: 'Other', title: 'General detector for any board' },
-        ]))),
+      field('Site preset', 'Pick where you play. Fishy already knows these boards and pieces; Other works on any board after one calibration.', siteTiles(), { stack: true })),
     calibrateCard(),
     permissionCard(),
     overlayCard(),

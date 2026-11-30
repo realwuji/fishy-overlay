@@ -44,7 +44,7 @@ const REF_H = 720;
 const frames = (): AnalysisFrame[] => (demoFrames.length ? demoFrames : FALLBACK);
 
 // -------------------------------------------------------------- board paint
-const BOARD_THEMES = {
+export const BOARD_THEMES = {
   chessCom: { light: '#eeeed2', dark: '#769656' },
   roChess: { light: '#e4eaf1', dark: '#5f80a2' },
   lichess: { light: '#f0d9b5', dark: '#b58863' },
@@ -133,7 +133,7 @@ export function createPreview(): { el: HTMLElement; destroy(): void } {
   let w = 0, hh = 0;
   let renderer: FishyRenderer | null = null;
 
-  const caption = h('span', { class: 'pv-caption' });
+  const caption = h('span', { class: 'pv-count' });
   const dots = h('div', { class: 'pv-dots', role: 'tablist', 'aria-label': 'Sample positions' });
   const playBtn = h('button', { type: 'button', class: 'icon-only', onclick: () => { playing = !playing; paint(); } });
 
@@ -151,7 +151,8 @@ export function createPreview(): { el: HTMLElement; destroy(): void } {
 
   const paint = () => {
     const n = frames().length;
-    caption.textContent = `Sample ${(idx % n) + 1} of ${n}`;
+    caption.textContent = `${(idx % n) + 1} / ${n}`;
+    caption.title = `Sample position ${(idx % n) + 1} of ${n}`;
     dots.replaceChildren(...frames().map((_, i) => h('button', {
       type: 'button', class: `pv-dot${i === idx % n ? ' on' : ''}`, role: 'tab', 'aria-selected': String(i === idx % n),
       'aria-label': `Sample position ${i + 1}`, onclick: () => { idx = i; paint(); redraw(); },
@@ -184,13 +185,13 @@ export function createPreview(): { el: HTMLElement; destroy(): void } {
   const el = h('aside', { class: 'preview card', 'aria-label': 'Live preview' },
     h('header', { class: 'pv-head' },
       h('div', { class: 'pv-title' }, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), h('h3', null, 'Live preview')),
-      siteName),
+      h('div', { class: 'pv-tags' }, caption, siteName)),
     stage,
     h('div', { class: 'pv-bar' },
       h('button', { type: 'button', class: 'icon-only', title: 'Previous sample', 'aria-label': 'Previous sample', onclick: () => step(-1) }, icon('prev', 15)),
       playBtn,
       h('button', { type: 'button', class: 'icon-only', title: 'Next sample', 'aria-label': 'Next sample', onclick: () => step(1) }, icon('next', 15)),
-      caption, dots,
+      dots,
       h('button', { type: 'button', class: 'icon-only', title: 'Flip board', 'aria-label': 'Flip board', onclick: () => { flipped = !flipped; redraw(); } }, icon('flip', 15))),
     h('div', { class: 'pv-quick' }, quick('Arrows', 'arrows.show'), quick('Labels', 'labels.show'), quick('Eval bar', 'evalBar.show'), quick('HUD', 'hud.show')),
   );
