@@ -467,40 +467,72 @@ fn label_small(s: &Small, c: &Candidate) -> Vec<u8> {
 
 /// Coarse board in small-image units from a label map: (x, y, size, light, dark).
 fn coarse_board(s: &Small, labels: &[u8], c: &Candidate) -> Option<(f32, f32, f32, Rgb, Rgb)> {
+    // Flat themes: the two colours touch (or have one anti-aliased pixel between them).
+    // Framed themes draw a line or bevel between squares, so a second pass bridges a wider gap.
+    coarse_board_gap(s, labels, c, 1).or_else(|| coarse_board_gap(s, labels, c, FRAME_GAP))
+}
+
+/// Widest run of unlabelled pixels (small-image units) bridged between two squares of a framed theme.
+const FRAME_GAP: usize = 6;
+
+/// Like [`coarse_board`], counting a light/dark change across up to `gap` unlabelled pixels.
+fn coarse_board_gap(
+    s: &Small,
+    labels: &[u8],
+    c: &Candidate,
+    gap: usize,
+) -> Option<(f32, f32, f32, Rgb, Rgb)> {
     let (w, h) = (s.w, s.h);
     let mut pv = vec![0.0f32; w + 1];
     let mut ph = vec![0.0f32; h + 1];
+    // Next labelled pixel within `gap` unlabelled ones along a line: (distance, label).
+    let ahead = |at: &dyn Fn(usize) -> Option<u8>| -> Option<(usize, u8)> {
+        for d in 1..=gap + 1 {
+            match at(d) {
+                None => return None,
+                Some(0) => continue,
+                Some(l) => return Some((d, l)),
+            }
+        }
+        None
+    };
     for y in 0..h {
         for x in 0..w {
             let l = labels[y * w + x];
             if l == 0 {
                 continue;
             }
-            if x + 1 < w {
-                let r = labels[y * w + x + 1];
-                if r != 0 && r != l {
-                    pv[x + 1] += 1.0;
-                } else if r == 0 && x + 2 < w {
-                    let r2 = labels[y * w + x + 2];
-                    if r2 != 0 && r2 != l {
-                        pv[x + 1] += 0.5;
-                        pv[x + 2] += 0.5;
-                    }
+            if let Some((d, r)) = ahead(&|d| (x + d < w).then(|| labels[y * w + x + d]))
+                && r != l
+            {
+                // The boundary lies between the two labelled pixels: spread it over the gap.
+                let share = 1.0 / d as f32;
+                for k in 1..=d {
+                    pv[x + k] += share;
                 }
             }
-            if y + 1 < h {
-                let r = labels[(y + 1) * w + x];
-                if r != 0 && r != l {
-                    ph[y + 1] += 1.0;
-                } else if r == 0 && y + 2 < h {
-                    let r2 = labels[(y + 2) * w + x];
-                    if r2 != 0 && r2 != l {
-                        ph[y + 1] += 0.5;
-                        ph[y + 2] += 0.5;
-                    }
+            if let Some((d, r)) = ahead(&|d| (y + d < h).then(|| labels[(y + d) * w + x]))
+                && r != l
+            {
+                let share = 1.0 / d as f32;
+                for k in 1..=d {
+                    ph[y + k] += share;
                 }
             }
         }
+    }
+    if gap > 1 {
+        // A bridged boundary is a plateau; smooth it so it has a single peak for the lattice search.
+        let smooth = |p: &mut Vec<f32>| {
+            let src = p.clone();
+            let r = gap / 2;
+            for i in 0..src.len() {
+                let (a, b) = (i.saturating_sub(r), (i + r).min(src.len() - 1));
+                p[i] = src[a..=b].iter().sum::<f32>() / (b - a + 1) as f32;
+            }
+        };
+        smooth(&mut pv);
+        smooth(&mut ph);
     }
     let min_s = MIN_BOARD / 8.0 / s.f as f32;
     let max_s = (w.min(h) as f32) / 8.0;
@@ -510,6 +542,9 @@ fn coarse_board(s: &Small, labels: &[u8], c: &Candidate) -> Option<(f32, f32, f3
         return None;
     }
     let step = (lx.step + ly.step) / 2.0;
+    if gap > 1 && step < 4.0 * gap as f32 {
+        return None;
+    }
     let (x0, y0) = (lx.first - lx.step, ly.first - ly.step);
     // Mean colour of the labelled pixels inside the board = actual flat colours.
     let (mut sl, mut sd, mut nl, mut nd) = ([0.0f32; 3], [0.0f32; 3], 0u32, 0u32);
@@ -832,8 +867,57 @@ fn try_candidate(frame: &Frame, s: &Small, c: &Candidate) -> Option<(BoardRect, 
             rect = snap_rect(BoardRect { x: ax, y: ay, size });
         }
     }
+    if rect == coarse
+        && s.f > 1
+        && let Some(fine) = refine_by_crop(frame, &coarse, c, tolerance)
+    {
+        // Framed themes have no clean light/dark edge for `refine_axis`; redo the lattice search
+        // at (near) full resolution on the board area only.
+        rect = fine;
+    }
     let m = board_metrics(frame, &rect)?;
     Some((rect, m.score))
+}
+
+/// Lattice search on a crop around `coarse` at fine resolution. `None` when it disagrees with
+/// the coarse rect by more than `tolerance` (then the coarse rect stands).
+fn refine_by_crop(frame: &Frame, coarse: &BoardRect, c: &Candidate, tolerance: f32) -> Option<BoardRect> {
+    let margin = coarse.size * 0.06;
+    let x0 = (coarse.x - margin).floor().max(0.0) as u32;
+    let y0 = (coarse.y - margin).floor().max(0.0) as u32;
+    let x1 = ((coarse.x + coarse.size + margin).ceil() as u32).min(frame.width);
+    let y1 = ((coarse.y + coarse.size + margin).ceil() as u32).min(frame.height);
+    if x1 <= x0 + 64 || y1 <= y0 + 64 {
+        return None;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in y0..y1 {
+        let a = ((y * frame.width + x0) * 4) as usize;
+        rgba.extend_from_slice(&frame.rgba[a..a + (w * 4) as usize]);
+    }
+    let crop = Frame {
+        width: w,
+        height: h,
+        rgba,
+        origin_x: 0,
+        origin_y: 0,
+        scale: 1.0,
+    };
+    let f = if coarse.size > 1600.0 { 2 } else { 1 };
+    let small = downscale(&crop, f);
+    let labels = label_small(&small, c);
+    let (x, y, size, _, _) = coarse_board(&small, &labels, c)?;
+    let ff = f as f32;
+    let fine = BoardRect {
+        x: x * ff + x0 as f32,
+        y: y * ff + y0 as f32,
+        size: size * ff,
+    };
+    ((fine.x - coarse.x).abs() < tolerance
+        && (fine.y - coarse.y).abs() < tolerance
+        && (fine.size - coarse.size).abs() < 2.0 * tolerance)
+        .then_some(fine)
 }
 
 /// Locate the 8x8 board. `site` selects tuned colour priors (chess.com green
@@ -903,4 +987,32 @@ pub fn verify_board(frame: &Frame, rect: &BoardRect, _site: Site) -> bool {
         return false;
     }
     board_metrics(frame, rect).is_some_and(|m| m.score >= ACCEPT_SCORE)
+}
+
+#[doc(hidden)]
+pub fn detect_debug(frame: &Frame, site: Site) -> String {
+    let mut out = String::new();
+    let f0 = default_factor(frame);
+    for f in [f0, f0.div_ceil(2), 1] {
+        let small = downscale(frame, f);
+        let priors = priors_for(site);
+        let peaks = colour_peaks(&small);
+        out += &format!("factor {f}: small {}x{}\n peaks: {:?}\n", small.w, small.h, peaks.iter().map(|p| p.colour.map(|v| v as u8)).collect::<Vec<_>>());
+        let mut cands = pair_candidates(&small, &peaks, &priors);
+        let n_img = cands.len();
+        cands.extend(priors.iter().map(|p| Candidate { light: p.light, dark: p.dark, tol: p.tol }));
+        for (i, c) in cands.iter().enumerate() {
+            let labels = label_small(&small, c);
+            let nl = labels.iter().filter(|&&l| l == 1).count();
+            let nd = labels.iter().filter(|&&l| l == 2).count();
+            let coarse = coarse_board(&small, &labels, c);
+            let res = try_candidate(frame, &small, c);
+            out += &format!("  {} cand L{:?} D{:?} tol {:.0}: labels l={nl} d={nd}; coarse {:?}; result {:?}\n", if i < n_img { "img" } else { "prior" }, c.light.map(|v| v as u8), c.dark.map(|v| v as u8), c.tol, coarse.map(|c| (c.0 * f as f32, c.1 * f as f32, c.2 * f as f32)), res.map(|r| (r.0.x, r.0.y, r.0.size, r.1)));
+            if let Some((x, y, size, _, _)) = coarse {
+                let rect = BoardRect { x: x * f as f32, y: y * f as f32, size: size * f as f32 };
+                out += &format!("     metrics on coarse rect: {:?}\n", board_metrics(frame, &rect).map(|m| m.score));
+            }
+        }
+    }
+    out
 }

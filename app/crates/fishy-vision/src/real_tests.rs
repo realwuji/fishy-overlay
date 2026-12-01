@@ -245,6 +245,24 @@ fn builtin_templates_are_small_and_only_for_chesscom_and_lichess() {
 }
 
 #[test]
+fn every_bundled_set_parses_and_the_default_comes_first() {
+    for site in [Site::ChessCom, Site::Lichess, Site::RoChess] {
+        let sets = Templates::builtin_sets(site);
+        assert_eq!(sets.first().map(|s| s.0), Some("default"), "{site:?}");
+        let mut names: Vec<&str> = sets.iter().map(|s| s.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), sets.len(), "set names are unique for {site:?}");
+        for (name, t) in &sets {
+            assert!(Recognizer::new(t).is_some(), "{site:?}/{name}");
+            assert!(serde_json::to_string(&t.data).unwrap().len() < 100_000, "{site:?}/{name}");
+        }
+    }
+    assert!(Templates::builtin_sets(Site::ChessCom).len() >= 2);
+    assert!(Templates::builtin_sets(Site::Generic).is_empty());
+}
+
+#[test]
 fn builtin_templates_read_the_real_board_in_every_variant() {
     let Some(img) = fixture() else { return };
     let rec = Recognizer::new(&Templates::builtin(Site::ChessCom).unwrap()).unwrap();

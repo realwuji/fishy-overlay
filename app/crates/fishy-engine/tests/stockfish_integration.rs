@@ -285,7 +285,10 @@ fn hash_stays_warm_between_analyses_and_new_game_resets_it() {
         threads: 1,
         hash_mb: 64,
         multi_pv: 1,
-        depth_limit: Some(20),
+        // Depth 15, not the last iteration of a deep search: the node count of one final
+        // iteration swings with search instability (a warm repeat to depth 20 can cost more
+        // nodes than the cold run), while the saving at moderate depth is large and stable.
+        depth_limit: Some(15),
         ..EngineConfig::default()
     }) else {
         return;

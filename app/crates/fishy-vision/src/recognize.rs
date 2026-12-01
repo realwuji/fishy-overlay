@@ -80,16 +80,46 @@ impl Templates {
     /// are matched scale- and theme-independently like learned templates. The Lichess set is the
     /// default (cburnett) pieces; other sites and piece sets still need calibration.
     pub fn builtin(site: Site) -> Option<Templates> {
-        let json = match site {
-            Site::ChessCom => include_str!("builtin/chesscom.json"),
-            Site::RoChess => include_str!("builtin/rochess.json"),
-            Site::Lichess => include_str!("builtin/lichess.json"),
-            Site::Generic => return None,
-        };
-        let data = serde_json::from_str(json).ok()?;
-        let t = Templates { data };
-        Recognizer::new(&t).map(|_| t)
+        Self::builtin_sets(site).into_iter().next().map(|(_, t)| t)
     }
+
+    /// Every bundled piece set for `site` as `(name, templates)`; the first is the site's default.
+    /// A site can have several looks (chess.com has many piece sets and themed events): the
+    /// session reads the board with each and keeps the one that fits, see [`rank_builtin_sets`].
+    pub fn builtin_sets(site: Site) -> Vec<(&'static str, Templates)> {
+        let raw: &[(&'static str, &'static str)] = match site {
+            Site::ChessCom => &[
+                ("default", include_str!("builtin/chesscom.json")),
+                ("heroes", include_str!("builtin/chesscom-heroes.json")),
+            ],
+            Site::RoChess => &[("default", include_str!("builtin/rochess.json"))],
+            Site::Lichess => &[("default", include_str!("builtin/lichess.json"))],
+            Site::Generic => &[],
+        };
+        raw.iter()
+            .filter_map(|(name, json)| {
+                let t = Templates { data: serde_json::from_str(json).ok()? };
+                Recognizer::new(&t).map(|_| (*name, t))
+            })
+            .collect()
+    }
+}
+
+/// How well each bundled set of `site` reads the board at `rect`, best first: `(name, score)`.
+/// The score is the reading's confidence minus a penalty per unreadable square. A wrong piece
+/// set does not fail loudly (it reads most squares, some of them wrongly, at ~0.8), so sets are
+/// compared with each other instead of against a fixed threshold.
+pub fn rank_builtin_sets(site: Site, frame: &Frame, rect: &BoardRect) -> Vec<(&'static str, f32)> {
+    let mut out: Vec<(&'static str, f32)> = Templates::builtin_sets(site)
+        .iter()
+        .filter_map(|(name, t)| {
+            let r = Recognizer::new(t)?.read(frame, rect, Orientation::White);
+            let unknown = r.placement.iter().filter(|c| **c == '?').count() as f32;
+            Some((*name, r.confidence - 0.01 * unknown))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
 }
 
 #[derive(Debug, Clone)]

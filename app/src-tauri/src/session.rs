@@ -65,6 +65,12 @@ const MSG_PERMISSION: &str = "Screen Recording permission is required. Grant it 
 /// otherwise the first monitor.
 /// Frames of failed reading with built-in templates before suggesting calibration.
 const UNREADABLE_FRAMES: u32 = 12;
+/// A bundled piece set replaces the current one only when it reads the board this well...
+const SET_MIN_SCORE: f32 = 0.9;
+/// ...and this much better than the set in use.
+const SET_MARGIN: f32 = 0.06;
+/// How often the bundled sets are compared while the game is not being tracked.
+const SET_RECHECK: Duration = Duration::from_secs(3);
 
 pub fn pick_primary(targets: &[CaptureTarget]) -> Option<&CaptureTarget> {
     let monitors = || targets.iter().filter(|t| t.kind == "monitor");
@@ -364,6 +370,10 @@ struct Worker {
     /// Parsed form of `templates`, kept so frames are not re-parsed every tick.
     recognizer: Option<Recognizer>,
     template_source: Option<Source>,
+    /// Which bundled piece set is in use (`None` = the site's default).
+    builtin_set: Option<&'static str>,
+    /// When the bundled sets were last compared on the board.
+    set_checked: Option<Instant>,
     /// Consecutive frames the built-in templates could not make sense of the board.
     unreadable_frames: u32,
     /// Persistent, lowest-priority status line (which pieces are in use, or how to fix reading).
@@ -404,6 +414,8 @@ impl Worker {
             templates: None,
             recognizer: None,
             template_source: None,
+            builtin_set: None,
+            set_checked: None,
             unreadable_frames: 0,
             hint: None,
             shared: ctx.shared,
@@ -462,7 +474,37 @@ impl Worker {
         }
     }
 
+    /// With several bundled piece sets for the site, keep the one that reads this board best.
+    /// Runs when a board is (re)found and every few seconds while the game is not being tracked.
+    fn pick_builtin_set(&mut self, frame: &Frame, rect: &BoardRect) {
+        self.set_checked = Some(Instant::now());
+        let ranked = fishy_vision::rank_builtin_sets(self.cfg.site, frame, rect);
+        let current = self.builtin_set.unwrap_or("default");
+        let (Some(&(best, best_score)), Some(&(_, cur_score))) =
+            (ranked.first(), ranked.iter().find(|(n, _)| *n == current))
+        else {
+            return;
+        };
+        // Switch only for a clear win, so two similar sets never flip back and forth.
+        if best == current || best_score < SET_MIN_SCORE || best_score < cur_score + SET_MARGIN {
+            return;
+        }
+        let Some((_, t)) = Templates::builtin_sets(self.cfg.site)
+            .into_iter()
+            .find(|(n, _)| *n == best)
+        else {
+            return;
+        };
+        self.install_templates(t, Source::BuiltIn);
+        self.builtin_set = Some(best);
+        self.pipeline.reset_tracker();
+        self.last_fen = None;
+        let label = Source::BuiltIn.label(self.cfg.site);
+        self.set_hint(Some(format!("Reading the board with {label} ({best} set).")));
+    }
+
     fn install_templates(&mut self, t: Templates, source: Source) {
+        self.builtin_set = None;
         self.recognizer = Recognizer::new(&t);
         self.templates = Some(t);
         self.template_source = Some(source);
@@ -880,6 +922,12 @@ impl Worker {
             return self.no_board_state();
         };
         self.board_found = true;
+        if self.template_source == Some(Source::BuiltIn)
+            && (redetected
+                || (!self.tracking && self.set_checked.is_none_or(|t| t.elapsed() >= SET_RECHECK)))
+        {
+            self.pick_builtin_set(frame, &rect);
+        }
 
         let overlay = self.overlay_rect.unwrap_or(LogicalRect {
             x: frame.origin_x as f64,
