@@ -129,7 +129,7 @@ export function sanitize(raw: unknown): Settings {
       count: num(a.count, 1, 5, D.arrows.count, true),
       style: oneOf(a.style, ARROW_STYLES, D.arrows.style),
       curveKnightMoves: bool(a.curveKnightMoves, D.arrows.curveKnightMoves),
-      opacity: num(a.opacity, 0.1, 1, D.arrows.opacity),
+      opacity: num(a.opacity, 0.02, 1, D.arrows.opacity),
       widthScale: num(a.widthScale, 0.5, 1.6, D.arrows.widthScale),
       glow: bool(a.glow, D.arrows.glow),
       animate: bool(a.animate, D.arrows.animate),

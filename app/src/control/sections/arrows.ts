@@ -50,7 +50,7 @@ export function arrowsSection(): HTMLElement {
           { value: 'classic', label: 'Classic' }, { value: 'slim', label: 'Slim' }, { value: 'dotted', label: 'Dotted' }, { value: 'pill', label: 'Pill' },
         ]), { disabled: () => !on() }),
       field('Curve knight moves', 'Draw knight moves as an L-shape that follows the real path instead of a straight line.', toggle(at('arrows.curveKnightMoves')), { disabled: () => !on() }),
-      field('Opacity', 'Lower this to see the pieces underneath.', slider(at<number>('arrows.opacity'), { min: 0.1, max: 1, step: 0.05, fmt: pct, disabled: () => !on() }), { disabled: () => !on() }),
+      field('Opacity', 'Lower this to see the pieces underneath.', slider(at<number>('arrows.opacity'), { min: 0.02, max: 1, step: 0.02, fmt: pct, disabled: () => !on() }), { disabled: () => !on() }),
       field('Thickness', 'Scale the arrow width up or down.', slider(at<number>('arrows.widthScale'), { min: 0.5, max: 1.6, step: 0.05, fmt: (v) => `×${v.toFixed(2)}`, disabled: () => !on() }), { disabled: () => !on() }),
       field('Glow', 'A soft halo that helps arrows stand out on busy boards.', toggle(at('arrows.glow')), { disabled: () => !on() }),
       field('Animate', 'Fade and slide arrows when the best moves change.', toggle(at('arrows.animate')), { disabled: () => !on() })),
