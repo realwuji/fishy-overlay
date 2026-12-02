@@ -383,10 +383,12 @@ pub(crate) fn bg_gate(patch: &[Rgb], bg: Rgb) -> f32 {
             }
         }
     }
-    // The 80th percentile: a piece that reaches into the ring covers less than a fifth of it.
-    let k = d.len() * 4 / 5;
+    // The 60th percentile: on a flat square it is the ring's own noise even when a wide piece
+    // (a crown, a rook's base) covers a third of the ring. A higher percentile would let such a
+    // piece widen the gate until a white piece on a light square counts as background.
+    let k = d.len() * 3 / 5;
     let (_, q, _) = d.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
-    (q.sqrt() * 1.6).clamp(BG_GATE, BG_GATE_MAX)
+    (q.sqrt() * 2.5).clamp(BG_GATE, BG_GATE_MAX)
 }
 
 /// Is `p` the background or a translucent-black darkening of it (dots, rings)?
