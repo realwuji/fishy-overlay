@@ -80,17 +80,87 @@ impl Templates {
     /// are matched scale- and theme-independently like learned templates. The Lichess set is the
     /// default (cburnett) pieces; other sites and piece sets still need calibration.
     pub fn builtin(site: Site) -> Option<Templates> {
-        Self::builtin_sets(site).into_iter().next().map(|(_, t)| t)
+        bundled(site).first().map(|b| b.templates.clone())
     }
 
     /// Every bundled piece set for `site` as `(name, templates)`; the first is the site's default.
     /// A site can have several looks (chess.com has many piece sets and themed events): the
     /// session reads the board with each and keeps the one that fits, see [`rank_builtin_sets`].
     pub fn builtin_sets(site: Site) -> Vec<(&'static str, Templates)> {
+        bundled(site).iter().map(|b| (b.name, b.templates.clone())).collect()
+    }
+
+    /// One bundled set of `site` by name.
+    pub fn builtin_set(site: Site, name: &str) -> Option<Templates> {
+        bundled(site).iter().find(|b| b.name == name).map(|b| b.templates.clone())
+    }
+}
+
+/// A bundled piece set, parsed once.
+struct Bundled {
+    name: &'static str,
+    templates: Templates,
+    recognizer: Recognizer,
+}
+
+/// The bundled sets of `site`, parsed on first use and kept: chess.com has some forty of them
+/// and they are ranked against each other while a session looks for the right one.
+fn bundled(site: Site) -> &'static [Bundled] {
+    static CACHE: [std::sync::OnceLock<Vec<Bundled>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    let slot = match site {
+        Site::ChessCom => 0,
+        Site::Lichess => 1,
+        Site::RoChess => 2,
+        Site::Generic => 3,
+    };
+    CACHE[slot].get_or_init(|| {
         let raw: &[(&'static str, &'static str)] = match site {
+            // "default" is chess.com's standard look learned from a screenshot (it carries the
+            // coordinate-label glyphs); "heroes" a themed event mode. The rest are the site's
+            // piece sets, learned from renders of every piece on contrast boards, see
+            // `examples/chesscom_sets.rs`.
             Site::ChessCom => &[
                 ("default", include_str!("builtin/chesscom.json")),
                 ("heroes", include_str!("builtin/chesscom-heroes.json")),
+                ("3d chesskid", include_str!("builtin/chesscom/3d_chesskid.json")),
+                ("3d plastic", include_str!("builtin/chesscom/3d_plastic.json")),
+                ("3d staunton", include_str!("builtin/chesscom/3d_staunton.json")),
+                ("3d wood", include_str!("builtin/chesscom/3d_wood.json")),
+                ("8 bit", include_str!("builtin/chesscom/8_bit.json")),
+                ("alpha", include_str!("builtin/chesscom/alpha.json")),
+                ("bases", include_str!("builtin/chesscom/bases.json")),
+                ("book", include_str!("builtin/chesscom/book.json")),
+                ("bubblegum", include_str!("builtin/chesscom/bubblegum.json")),
+                ("cases", include_str!("builtin/chesscom/cases.json")),
+                ("chesskid", include_str!("builtin/chesscom/chesskid.json")),
+                ("classic", include_str!("builtin/chesscom/classic.json")),
+                ("club", include_str!("builtin/chesscom/club.json")),
+                ("condal", include_str!("builtin/chesscom/condal.json")),
+                ("dash", include_str!("builtin/chesscom/dash.json")),
+                ("game room", include_str!("builtin/chesscom/game_room.json")),
+                ("glass", include_str!("builtin/chesscom/glass.json")),
+                ("gothic", include_str!("builtin/chesscom/gothic.json")),
+                ("graffiti", include_str!("builtin/chesscom/graffiti.json")),
+                ("icy sea", include_str!("builtin/chesscom/icy_sea.json")),
+                ("light", include_str!("builtin/chesscom/light.json")),
+                ("lolz", include_str!("builtin/chesscom/lolz.json")),
+                ("luca", include_str!("builtin/chesscom/luca.json")),
+                ("marble", include_str!("builtin/chesscom/marble.json")),
+                ("maya", include_str!("builtin/chesscom/maya.json")),
+                ("metal", include_str!("builtin/chesscom/metal.json")),
+                ("modern", include_str!("builtin/chesscom/modern.json")),
+                ("nature", include_str!("builtin/chesscom/nature.json")),
+                ("neo", include_str!("builtin/chesscom/neo.json")),
+                ("neo wood", include_str!("builtin/chesscom/neo_wood.json")),
+                ("neon", include_str!("builtin/chesscom/neon.json")),
+                ("newspaper", include_str!("builtin/chesscom/newspaper.json")),
+                ("ocean", include_str!("builtin/chesscom/ocean.json")),
+                ("sky", include_str!("builtin/chesscom/sky.json")),
+                ("space", include_str!("builtin/chesscom/space.json")),
+                ("tigers", include_str!("builtin/chesscom/tigers.json")),
+                ("tournament", include_str!("builtin/chesscom/tournament.json")),
+                ("vintage", include_str!("builtin/chesscom/vintage.json")),
+                ("wood", include_str!("builtin/chesscom/wood.json")),
             ],
             Site::RoChess => &[("default", include_str!("builtin/rochess.json"))],
             Site::Lichess => &[("default", include_str!("builtin/lichess.json"))],
@@ -98,11 +168,12 @@ impl Templates {
         };
         raw.iter()
             .filter_map(|(name, json)| {
-                let t = Templates { data: serde_json::from_str(json).ok()? };
-                Recognizer::new(&t).map(|_| (*name, t))
+                let templates = Templates { data: serde_json::from_str(json).ok()? };
+                let recognizer = Recognizer::new(&templates)?;
+                Some(Bundled { name, templates, recognizer })
             })
             .collect()
-    }
+    })
 }
 
 /// How well each bundled set of `site` reads the board at `rect`, best first: `(name, score)`.
@@ -110,12 +181,12 @@ impl Templates {
 /// set does not fail loudly (it reads most squares, some of them wrongly, at ~0.8), so sets are
 /// compared with each other instead of against a fixed threshold.
 pub fn rank_builtin_sets(site: Site, frame: &Frame, rect: &BoardRect) -> Vec<(&'static str, f32)> {
-    let mut out: Vec<(&'static str, f32)> = Templates::builtin_sets(site)
+    let mut out: Vec<(&'static str, f32)> = bundled(site)
         .iter()
-        .filter_map(|(name, t)| {
-            let r = Recognizer::new(t)?.read(frame, rect, Orientation::White);
+        .map(|b| {
+            let r = b.recognizer.read(frame, rect, Orientation::White);
             let unknown = r.placement.iter().filter(|c| **c == '?').count() as f32;
-            Some((*name, r.confidence - 0.01 * unknown))
+            (b.name, r.confidence - 0.01 * unknown)
         })
         .collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -152,6 +223,8 @@ const UNKNOWN: u8 = 3;
 
 /// Distance gates (RGB euclidean) for background / palette matches.
 const BG_GATE: f32 = 26.0;
+/// Widest background gate a textured square can get, see [`bg_gate`].
+const BG_GATE_MAX: f32 = 60.0;
 const PAL_GATE: f32 = 30.0;
 /// Maximum distance of an edge pixel from the line between the background and a piece colour.
 const BLEND_GATE: f32 = 13.0;
@@ -168,6 +241,11 @@ struct Stored {
     /// Used to undo global brightness/tint changes before classification.
     #[serde(default)]
     squares: Option<[[u8; 3]; 2]>,
+    /// Hex strings, one per entry of `PIECES`: for every cell the palette colour (index + 1) that
+    /// the piece shows there, 0 where it shows none or no single one. Lets the reader ignore
+    /// exactly the shades that cannot be told from the square they stand on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shades: Option<Vec<String>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +371,24 @@ pub(crate) fn background(patch: &[Rgb]) -> Rgb {
     [median(&mut ch[0]), median(&mut ch[1]), median(&mut ch[2])]
 }
 
+/// Background gate of one square: [`BG_GATE`] on a flat square, wider on a textured one (stone,
+/// marble, wood grain, glitter), where the ring itself strays from its median colour.
+pub(crate) fn bg_gate(patch: &[Rgb], bg: Rgb) -> f32 {
+    let mut d: Vec<f32> = Vec::with_capacity(240);
+    for j in 0..N {
+        for i in 0..N {
+            let edge = i.min(j).min(N - 1 - i).min(N - 1 - j);
+            if (BG_RING.0..BG_RING.1).contains(&edge) {
+                d.push(d2(patch[j * N + i], bg));
+            }
+        }
+    }
+    // The 80th percentile: a piece that reaches into the ring covers less than a fifth of it.
+    let k = d.len() * 4 / 5;
+    let (_, q, _) = d.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
+    (q.sqrt() * 1.6).clamp(BG_GATE, BG_GATE_MAX)
+}
+
 /// Is `p` the background or a translucent-black darkening of it (dots, rings)?
 #[inline]
 fn bg_like(p: Rgb, bg: Rgb, gate2: f32) -> bool {
@@ -318,11 +414,11 @@ struct Palette {
 impl Palette {
     /// Class of a pixel given the square background.
     #[inline]
-    fn classify(&self, p: Rgb, bg: Rgb) -> u8 {
+    fn classify(&self, p: Rgb, bg: Rgb, gate: f32) -> u8 {
         // Background (or a translucent darkening of it) wins over any palette
         // colour: anti-aliased piece edges leave palette entries that resemble
         // a shaded square.
-        if bg_like(p, bg, BG_GATE * BG_GATE) {
+        if bg_like(p, bg, gate * gate) {
             return BG;
         }
         let (mut dc, mut light) = (f32::MAX, false);
@@ -366,9 +462,24 @@ impl Palette {
     }
 }
 
-fn classify_patch(patch: &[Rgb], bg: Rgb, pal: &Palette, out: &mut Vec<u8>) {
+impl Palette {
+    /// Index of the palette colour a (non-background) pixel shows, if it is close to one.
+    fn shade(&self, p: Rgb) -> Option<usize> {
+        let (mut dc, mut idx) = (PAL_GATE * PAL_GATE, None);
+        for (i, (c, _)) in self.colours.iter().enumerate() {
+            let d = d2(p, *c);
+            if d <= dc {
+                dc = d;
+                idx = Some(i);
+            }
+        }
+        idx
+    }
+}
+
+fn classify_patch(patch: &[Rgb], bg: Rgb, gate: f32, pal: &Palette, out: &mut Vec<u8>) {
     out.clear();
-    out.extend(patch.iter().map(|&p| pal.classify(p, bg)));
+    out.extend(patch.iter().map(|&p| pal.classify(p, bg, gate)));
 }
 
 /// Window of cells used for the occupancy decision.
@@ -494,6 +605,8 @@ struct PieceTemplate {
     total: f32,
     /// Silhouette features of the template (None if the template is empty).
     feat: Option<[f32; 6]>,
+    /// Palette colour (index + 1, 0 = none) per cell, see `Stored::shades`.
+    shade: Option<Vec<u8>>,
 }
 
 /// Ready-to-use recogniser built from [`Templates`]. Parsing the JSON once and
@@ -505,6 +618,9 @@ pub struct Recognizer {
     side_ratio: [f32; 2],
     /// Square colours seen at learning time (see `Stored::squares`).
     square_refs: Option<[Rgb; 2]>,
+    /// Most common light / dark piece colour (the fill of the white / black pieces): the palette
+    /// is stored most frequent first.
+    main: [Option<Rgb>; 2],
 }
 
 /// Median background colour of the (even, odd) parity squares; `bgs` is in row-major order.
@@ -545,6 +661,14 @@ fn global_gain(reference: &[Rgb; 2], now: &[Rgb; 2]) -> Option<[f32; 3]> {
         gain[k] = ((rl * cl + rd * cd) / (cl * cl + cd * cd)).clamp(0.7, 1.4);
     }
     gain.iter().any(|g| (g - 1.0).abs() > 0.012).then_some(gain)
+}
+
+/// What of a piece cannot be seen on one square because it has the square's own colour.
+struct Hidden {
+    /// The main light / dark fill (used by templates without a shade map).
+    main: [bool; 2],
+    /// Per palette colour.
+    shades: Vec<bool>,
 }
 
 const FEAT_SCALE: [f32; 6] = [0.08, 0.08, 0.12, 0.25, 0.25, 0.25];
@@ -602,7 +726,7 @@ impl Recognizer {
                 .collect(),
         };
         let mut pieces = Vec::new();
-        for h in &st.pieces {
+        for (k, h) in st.pieces.iter().enumerate() {
             let b = hex_decode(h)?;
             if b.len() != 2 * N * N {
                 return None;
@@ -616,6 +740,11 @@ impl Recognizer {
                 dark,
                 total,
                 feat: silhouette(&mask),
+                shade: st
+                    .shades
+                    .as_ref()
+                    .and_then(|s| hex_decode(s.get(k)?))
+                    .filter(|b| b.len() == N * N),
             });
         }
         let ratio = |range: std::ops::Range<usize>| -> f32 {
@@ -642,17 +771,24 @@ impl Recognizer {
                 [s[1][0] as f32, s[1][1] as f32, s[1][2] as f32],
             ]
         });
+        let main = [true, false].map(|l| palette.colours.iter().find(|c| c.1 == l).map(|c| c.0));
         Some(Recognizer {
             palette,
             pieces,
             side_ratio,
             square_refs,
+            main,
         })
     }
 
     /// Masked IoU of observed classes vs a template shifted by (dx, dy) cells.
     /// Returns (iou, visible fraction of the template).
-    fn similarity(cls: &[u8], t: &PieceTemplate, dx: i32, dy: i32) -> (f32, f32) {
+    ///
+    /// `hidden` says which piece fill (light, dark) cannot be told from this square's own colour:
+    /// a white piece on a white square, a black one on a black square. Such a piece shows only
+    /// its outline and shading, so background cells where the template expects the hidden fill
+    /// are no evidence either way and are left out.
+    fn similarity(cls: &[u8], t: &PieceTemplate, dx: i32, dy: i32, hidden: &Hidden) -> (f32, f32) {
         let (mut inter, mut uni, mut visible) = (0.0f32, 0.0f32, 0.0f32);
         for j in 0..N as i32 {
             let tj = j + dy;
@@ -668,9 +804,26 @@ impl Recognizer {
                 if c == UNKNOWN {
                     continue;
                 }
+                // The outermost cells belong as much to the grid line, the frame or the
+                // neighbouring square as to this one: only what a template expects there counts.
+                let rim = i == 0 || j == 0 || i == N as i32 - 1 || j == N as i32 - 1;
                 let ti = (tj * N as i32 + ti) as usize;
                 let (tl, td) = (t.light[ti], t.dark[ti]);
-                let (ol, od) = ((c == LIGHT) as u8 as f32, (c == DARK) as u8 as f32);
+                if c == BG {
+                    let gone = match &t.shade {
+                        // Exactly the shade the piece shows in this cell blends into the square.
+                        Some(sh) => sh[ti] > 0 && hidden.shades.get(sh[ti] as usize - 1) == Some(&true),
+                        None => (hidden.main[0] && tl >= 0.5) || (hidden.main[1] && td >= 0.5),
+                    };
+                    if gone {
+                        visible += tl + td;
+                        continue;
+                    }
+                }
+                let (mut ol, mut od) = ((c == LIGHT) as u8 as f32, (c == DARK) as u8 as f32);
+                if rim {
+                    (ol, od) = (ol.min(tl), od.min(td));
+                }
                 inter += ol.min(tl) + od.min(td);
                 uni += ol.max(tl) + od.max(td);
                 visible += tl + td;
@@ -726,7 +879,12 @@ impl Recognizer {
     /// Classify one resampled square. Returns (char, confidence).
     fn classify_square(&self, patch: &[Rgb], cls: &mut Vec<u8>) -> (char, f32) {
         let bg = background(patch);
-        classify_patch(patch, bg, &self.palette, cls);
+        let gate = bg_gate(patch, bg);
+        classify_patch(patch, bg, gate, &self.palette, cls);
+        let hidden = Hidden {
+            main: self.main.map(|m| m.is_some_and(|c| bg_like(c, bg, gate * gate))),
+            shades: self.palette.colours.iter().map(|c| bg_like(c.0, bg, gate * gate)).collect(),
+        };
         let (mut piece, mut unknown, mut total) = (0usize, 0usize, 0usize);
         for j in W0..W1 {
             for i in W0..W1 {
@@ -751,7 +909,7 @@ impl Recognizer {
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let (s, v) = Self::similarity(cls, t, 0, 0);
+                let (s, v) = Self::similarity(cls, t, 0, 0, &hidden);
                 (s, v, i)
             })
             .collect();
@@ -767,7 +925,7 @@ impl Recognizer {
                 (-1, 1),
                 (1, -1),
             ] {
-                let (s, v) = Self::similarity(cls, &self.pieces[sc.2], dx, dy);
+                let (s, v) = Self::similarity(cls, &self.pieces[sc.2], dx, dy, &hidden);
                 if s > sc.0 {
                     sc.0 = s;
                     sc.1 = v;
@@ -778,6 +936,11 @@ impl Recognizer {
         let (best, cover, idx) = scores[0];
         let second = scores[1].0;
         if best < 0.45 {
+            // A textured square (stone veins, glitter, wood grain) leaves scattered cells that
+            // look like piece colours. Few such cells that resemble no piece are the texture.
+            if gate > BG_GATE + 1.0 && pf < 0.12 {
+                return ('.', 0.5);
+            }
             return match self.fallback(cls) {
                 Some(ch) => (ch, 0.35),
                 None => ('?', 0.0),
@@ -794,6 +957,33 @@ impl Recognizer {
             return ('?', conf);
         }
         (PIECES[idx], conf)
+    }
+
+    /// Diagnostic dump of one screen square: class map and the best template scores.
+    #[doc(hidden)]
+    pub fn debug_square(&self, frame: &Frame, rect: &BoardRect, r: usize, c: usize) -> String {
+        let mut patch = Vec::with_capacity(N * N);
+        extract_square(frame, rect, r, c, &mut patch);
+        let bg = background(&patch);
+        let gate = bg_gate(&patch, bg);
+        let mut cls = Vec::new();
+        classify_patch(&patch, bg, gate, &self.palette, &mut cls);
+        let hidden = Hidden {
+            main: self.main.map(|m| m.is_some_and(|c| bg_like(c, bg, gate * gate))),
+            shades: self.palette.colours.iter().map(|c| bg_like(c.0, bg, gate * gate)).collect(),
+        };
+        let mut out = format!("bg {:?} gate {gate:.0} hidden {:?} {:?} palette {:?}\n", bg.map(|v| v as u8), hidden.main, hidden.shades, self.palette.colours.iter().map(|c| c.0.map(|v| v as u8)).collect::<Vec<_>>());
+        for j in 0..N {
+            out.extend((0..N).map(|i| [' ', 'o', '#', '?'][cls[j * N + i] as usize]));
+            out.push('\n');
+        }
+        let mut sc: Vec<(f32, f32, char)> = self.pieces.iter().enumerate().map(|(i, t)| {
+            let (s, v) = Self::similarity(&cls, t, 0, 0, &hidden);
+            (s, v, PIECES[i])
+        }).collect();
+        sc.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out += &format!("scores {:?}\nresult {:?}\n", &sc[..4], self.classify_square(&patch, &mut cls));
+        out
     }
 
     /// Read every square of the board.
@@ -1071,13 +1261,16 @@ fn learn_core(
     let mut acc: Vec<(Vec<f32>, Vec<f32>, Vec<f32>)> = (0..12)
         .map(|_| (vec![0.0; N * N], vec![0.0; N * N], vec![0.0; N * N]))
         .collect();
+    // Votes per piece, cell and palette colour for the shade map.
+    let nc = palette.colours.len();
+    let mut votes: Vec<Vec<u16>> = (0..12).map(|_| vec![0u16; N * N * nc]).collect();
     let mut cls = Vec::with_capacity(N * N);
     for sq in 0..64 {
         let ch = truth_at(sq);
         let Some(k) = PIECES.iter().position(|&p| p == ch) else {
             continue;
         };
-        classify_patch(&patches[sq], bgs[sq], &palette, &mut cls);
+        classify_patch(&patches[sq], bgs[sq], bg_gate(&patches[sq], bgs[sq]), &palette, &mut cls);
         let a = &mut acc[k];
         for (cell, &cl) in cls.iter().enumerate() {
             if cl != UNKNOWN {
@@ -1087,9 +1280,27 @@ fn learn_core(
                 } else if cl == DARK {
                     a.1[cell] += 1.0;
                 }
+                if (cl == LIGHT || cl == DARK)
+                    && let Some(i) = palette.shade(patches[sq][cell])
+                {
+                    votes[k][cell * nc + i] += 1;
+                }
             }
         }
     }
+    let shades: Vec<String> = (0..12)
+        .map(|k| {
+            let bytes: Vec<u8> = (0..N * N)
+                .map(|cell| {
+                    let v = &votes[k][cell * nc..(cell + 1) * nc];
+                    let (i, &best) = v.iter().enumerate().max_by_key(|x| *x.1).unwrap_or((0, &0));
+                    // A shade counts when most sightings of the piece agree on it.
+                    if best > 0 && best as f32 * 2.0 > acc[k].2[cell] { i as u8 + 1 } else { 0 }
+                })
+                .collect();
+            hex_encode(&bytes)
+        })
+        .collect();
     let mut pieces = Vec::with_capacity(12);
     for (l, d, n) in &acc {
         let mut bytes = Vec::with_capacity(2 * N * N);
@@ -1123,6 +1334,7 @@ fn learn_core(
             square_colours(&bgs)
                 .map(|c| [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8]),
         ),
+        shades: Some(shades),
     };
     let templates = Templates {
         data: serde_json::to_value(&stored).map_err(|e| VisionError::Other(e.to_string()))?,

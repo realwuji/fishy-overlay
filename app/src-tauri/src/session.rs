@@ -489,10 +489,7 @@ impl Worker {
         if best == current || best_score < SET_MIN_SCORE || best_score < cur_score + SET_MARGIN {
             return;
         }
-        let Some((_, t)) = Templates::builtin_sets(self.cfg.site)
-            .into_iter()
-            .find(|(n, _)| *n == best)
-        else {
+        let Some(t) = Templates::builtin_set(self.cfg.site, best) else {
             return;
         };
         self.install_templates(t, Source::BuiltIn);

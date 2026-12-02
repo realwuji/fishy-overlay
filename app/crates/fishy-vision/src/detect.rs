@@ -79,7 +79,11 @@ const fn prior(l: [u8; 3], d: [u8; 3], tol: f32) -> Prior {
     }
 }
 
-/// chess.com themes: green (default), brown, blue/ice, purple, wood, tournament, dark wood.
+/// chess.com themes. The first seven are the common ones (green default, brown, blue/ice,
+/// purple, wood, dark wood); the rest are the median square colours of every board the site
+/// offers, measured over its dark page colour (`examples/chesscom_sets.rs priors`). The pale and
+/// the textured boards are only found through these: two near-white colours share one histogram
+/// peak, and a texture has no flat colour at all.
 const CHESSCOM_PRIORS: &[Prior] = &[
     prior([238, 238, 210], [118, 150, 86], 30.0),
     prior([237, 214, 176], [184, 135, 98], 32.0),
@@ -88,6 +92,33 @@ const CHESSCOM_PRIORS: &[Prior] = &[
     prior([235, 236, 208], [115, 149, 82], 30.0),
     prior([226, 193, 146], [168, 112, 66], 48.0),
     prior([199, 156, 108], [120, 78, 48], 48.0),
+    prior([243, 243, 244], [106, 155, 65], 30.0),  // 8-bit
+    prior([239, 203, 161], [193, 106, 55], 34.0),  // bases
+    prior([234, 233, 210], [75, 115, 153], 30.0),  // blue
+    prior([254, 255, 254], [251, 217, 225], 21.0), // bubblegum
+    prior([231, 194, 154], [121, 68, 39], 48.0),   // burled wood
+    prior([198, 77, 82], [51, 51, 51], 30.0),      // checkers
+    prior([191, 147, 89], [112, 60, 41], 36.0),    // dash
+    prior([106, 114, 131], [41, 47, 60], 30.0),    // glass
+    prior([162, 162, 162], [172, 141, 108], 26.0), // graffiti
+    prior([212, 223, 229], [120, 156, 177], 32.0), // icy sea
+    prior([216, 217, 216], [168, 169, 168], 30.0), // light
+    prior([219, 229, 230], [156, 164, 162], 34.0), // lolz
+    prior([197, 189, 167], [105, 101, 95], 36.0),  // marble
+    prior([220, 220, 220], [117, 117, 117], 44.0), // metal
+    prior([190, 192, 192], [102, 93, 90], 40.0),   // neon
+    prior([206, 205, 196], [146, 146, 141], 26.0), // newspaper (hatched dark squares, averaged)
+    prior([250, 228, 174], [209, 136, 21], 30.0),  // orange
+    prior([107, 106, 104], [48, 46, 43], 30.0),    // overlay
+    prior([219, 215, 181], [189, 167, 111], 38.0), // parchment
+    prior([245, 219, 195], [187, 87, 70], 30.0),   // red
+    prior([219, 203, 189], [192, 170, 150], 26.0), // sand
+    prior([240, 241, 240], [196, 216, 228], 23.0), // sky
+    prior([177, 174, 167], [76, 75, 73], 44.0),    // stone
+    prior([237, 203, 165], [216, 164, 109], 30.0), // tan
+    prior([235, 235, 232], [50, 104, 75], 30.0),   // tournament
+    prior([144, 143, 141], [110, 109, 107], 26.0), // translucent
+    prior([188, 161, 125], [118, 85, 60], 40.0),   // walnut
 ];
 
 /// lichess themes: brown (default), blue, green, ic, pink.
@@ -595,22 +626,23 @@ fn px(frame: &Frame, x: i32, y: i32) -> Rgb {
     ]
 }
 
-/// Mean of a 3x3 patch around (x, y); None if the point is outside the frame.
-fn patch(frame: &Frame, x: f32, y: f32) -> Option<Rgb> {
+/// Mean of a `(2r+1)` square patch around (x, y); None if the point is outside the frame.
+fn patch(frame: &Frame, x: f32, y: f32, r: i32) -> Option<Rgb> {
     let (xi, yi) = (x.round() as i32, y.round() as i32);
     if xi < 1 || yi < 1 || xi >= frame.width as i32 - 1 || yi >= frame.height as i32 - 1 {
         return None;
     }
     let mut s = [0.0f32; 3];
-    for dy in -1..=1 {
-        for dx in -1..=1 {
+    for dy in -r..=r {
+        for dx in -r..=r {
             let p = px(frame, xi + dx, yi + dy);
             for k in 0..3 {
                 s[k] += p[k];
             }
         }
     }
-    Some([s[0] / 9.0, s[1] / 9.0, s[2] / 9.0])
+    let n = ((2 * r + 1) * (2 * r + 1)) as f32;
+    Some([s[0] / n, s[1] / n, s[2] / n])
 }
 
 /// Fit the 7 inner grid lines of one axis. Returns (origin, step).
@@ -746,7 +778,7 @@ struct Metrics {
 /// parity colours (medians, so a few highlighted squares do not matter) and
 /// measure how well the lattice explains the pixels. A tight border check
 /// makes a rect that is off by more than ~5% of a square fail.
-fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
+fn board_metrics(frame: &Frame, rect: &BoardRect, textured: bool) -> Option<Metrics> {
     let s = rect.size / 8.0;
     if rect.size < MIN_BOARD
         || rect.x < -1.0
@@ -758,6 +790,9 @@ fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
     }
     let corner = 0.14 * s;
     let edge = (0.05 * s).max(2.5);
+    // For a textured board the sample area grows with the square so that wood grain, glitter or
+    // a hatched newspaper square averages out; the strict check keeps the sharp 3x3 patch.
+    let pr = if textured { ((0.035 * s).round() as i32).clamp(1, 3) } else { 1 };
     // (parity, sample, is_outer_edge)
     let mut samples: Vec<(usize, Rgb, bool)> = Vec::with_capacity(512);
     for r in 0..8usize {
@@ -776,7 +811,7 @@ fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
                 (x1 - edge, (y0 + y1) / 2.0, c == 7),
             ];
             for (x, y, outer) in pts {
-                if let Some(p) = patch(frame, x, y) {
+                if let Some(p) = patch(frame, x, y, pr) {
                     samples.push((par, p, outer));
                 }
             }
@@ -796,7 +831,22 @@ fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
     }
     let tol = (0.3 * sep).clamp(14.0, 42.0);
     let t2 = tol * tol;
-    let matches = |par: usize, p: Rgb| d2(p, if par == 0 { light } else { dark }) <= t2;
+    // A sample fits its square when it is close to the square's colour, or (textured boards:
+    // wood grain, brushed metal, parchment stains) when it lies clearly on its own side of the
+    // light-dark axis without straying far from it.
+    let axis = [light[0] - dark[0], light[1] - dark[1], light[2] - dark[2]];
+    let matches = |par: usize, p: Rgb| {
+        if d2(p, if par == 0 { light } else { dark }) <= t2 {
+            return true;
+        }
+        if !textured {
+            return false;
+        }
+        let rel = [p[0] - dark[0], p[1] - dark[1], p[2] - dark[2]];
+        let t = (rel[0] * axis[0] + rel[1] * axis[1] + rel[2] * axis[2]) / (sep * sep);
+        let on_side = if par == 0 { (0.64..=1.6).contains(&t) } else { (-0.6..=0.36).contains(&t) };
+        on_side && d2(rel, [axis[0] * t, axis[1] * t, axis[2] * t]) <= 40.0 * 40.0
+    };
     let inside = samples.iter().filter(|s| matches(s.0, s.1)).count() as f32 / samples.len() as f32;
     let outer: Vec<&(usize, Rgb, bool)> = samples.iter().filter(|s| s.2).collect();
     let border =
@@ -804,7 +854,7 @@ fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
     // Points just outside the board must not look like board squares.
     let out_off = (0.05 * s).max(2.5);
     let mut out_n = 0u32;
-    let mut out_match = 0u32;
+    let (mut out_light, mut out_dark) = (0u32, 0u32);
     for i in 0..8 {
         let t = (i as f32 + 0.5) * s;
         let pts = [
@@ -814,20 +864,31 @@ fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
             (rect.x + rect.size + out_off, rect.y + t),
         ];
         for (x, y) in pts {
-            if let Some(p) = patch(frame, x, y) {
+            if let Some(p) = patch(frame, x, y, pr) {
                 out_n += 1;
-                if d2(p, light) <= t2 || d2(p, dark) <= t2 {
-                    out_match += 1;
+                let (dl, dd) = (d2(p, light), d2(p, dark));
+                if dl <= t2 && dl <= dd {
+                    out_light += 1;
+                } else if dd <= t2 {
+                    out_dark += 1;
                 }
             }
         }
     }
+    // A board that continues past the rect shows BOTH colours outside it. One colour alone is a
+    // page (or a transparent board's backdrop) of the same colour as one kind of square, which
+    // says nothing against the rect: chess.com's glass, overlay and checkers boards have dark
+    // squares of its page colour.
     let outside = if out_n > 0 {
-        out_match as f32 / out_n as f32
+        let (lo, hi) = (out_light.min(out_dark) as f32, out_light.max(out_dark) as f32);
+        (if lo >= 0.2 * hi { lo + hi } else { 2.0 * lo }) / out_n as f32
     } else {
         0.0
     };
-    if inside < 0.6 || border < 0.7 || outside > 0.4 {
+    // A board with a vignette (parchment's burnt edge) keeps fewer border samples; it is still
+    // accepted when nearly every square fits.
+    let border_ok = border >= 0.7 || (textured && border >= 0.5 && inside >= 0.85);
+    if inside < 0.6 || !border_ok || outside > 0.4 {
         return None;
     }
     let score = (inside * (0.5 + 0.5 * border) * (1.0 - 0.5 * outside)).clamp(0.0, 1.0);
@@ -839,8 +900,15 @@ fn board_metrics(frame: &Frame, rect: &BoardRect) -> Option<Metrics> {
 // ---------------------------------------------------------------------------
 
 /// Build a refined, scored rect for one colour candidate.
-fn try_candidate(frame: &Frame, s: &Small, c: &Candidate) -> Option<(BoardRect, f32)> {
+fn try_candidate(frame: &Frame, s: &Small, c: &Candidate, textured: bool) -> Option<(BoardRect, f32)> {
     let labels = label_small(s, c);
+    // Both colours must cover at least a fraction of the smallest board before the lattice search.
+    let need = ((MIN_BOARD / s.f as f32).powi(2) * 0.15) as usize;
+    if labels.iter().filter(|&&l| l == 1).count() < need
+        || labels.iter().filter(|&&l| l == 2).count() < need
+    {
+        return None;
+    }
     let (x, y, size, light, dark) = coarse_board(s, &labels, c)?;
     let f = s.f as f32;
     let coarse = BoardRect {
@@ -875,8 +943,22 @@ fn try_candidate(frame: &Frame, s: &Small, c: &Candidate) -> Option<(BoardRect, 
         // at (near) full resolution on the board area only.
         rect = fine;
     }
-    let m = board_metrics(frame, &rect)?;
-    Some((rect, m.score))
+    // When the page has the colour of one kind of square, the board's outer edge is a line of
+    // (half-strength) transitions too and the lattice can sit one square off: take the best of
+    // the rect and its eight one-square neighbours.
+    let step = rect.size / 8.0;
+    let mut best: Option<(BoardRect, f32)> = None;
+    for dy in [0.0, -1.0, 1.0] {
+        for dx in [0.0, -1.0, 1.0] {
+            let r = BoardRect { x: rect.x + dx * step, y: rect.y + dy * step, size: rect.size };
+            if let Some(m) = board_metrics(frame, &r, textured)
+                && best.as_ref().is_none_or(|b| m.score > b.1 + 1e-4)
+            {
+                best = Some((r, m.score));
+            }
+        }
+    }
+    best
 }
 
 /// Lattice search on a crop around `coarse` at fine resolution. `None` when it disagrees with
@@ -938,12 +1020,16 @@ pub fn detect_board(frame: &Frame, site: Site) -> Option<BoardRect> {
             factors.push(f);
         }
     }
+    // Flat boards first, at every factor: the strict colour check only passes a precisely placed
+    // rect. Only then the textured reading, which forgives grain and stains and with them a rect
+    // that is a pixel or two off.
     factors
-        .into_iter()
-        .find_map(|f| detect_with_factor(frame, site, f))
+        .iter()
+        .find_map(|&f| detect_with_factor(frame, site, f, false))
+        .or_else(|| factors.iter().take(2).find_map(|&f| detect_with_factor(frame, site, f, true)))
 }
 
-fn detect_with_factor(frame: &Frame, site: Site, factor: usize) -> Option<BoardRect> {
+fn detect_with_factor(frame: &Frame, site: Site, factor: usize, textured: bool) -> Option<BoardRect> {
     let small = downscale(frame, factor);
     let priors = priors_for(site);
     let peaks = colour_peaks(&small);
@@ -960,7 +1046,7 @@ fn detect_with_factor(frame: &Frame, site: Site, factor: usize) -> Option<BoardR
     }
     // 1. Flat colour pairs found in the image itself (theme agnostic).
     for cand in pair_candidates(&small, &peaks, &priors) {
-        if consider(&mut best, try_candidate(frame, &small, &cand)) {
+        if consider(&mut best, try_candidate(frame, &small, &cand, textured)) {
             return best.map(|b| b.0);
         }
     }
@@ -974,7 +1060,7 @@ fn detect_with_factor(frame: &Frame, site: Site, factor: usize) -> Option<BoardR
             dark: p.dark,
             tol: p.tol,
         };
-        if consider(&mut best, try_candidate(frame, &small, &cand)) {
+        if consider(&mut best, try_candidate(frame, &small, &cand, textured)) {
             break;
         }
     }
@@ -986,7 +1072,7 @@ pub fn verify_board(frame: &Frame, rect: &BoardRect, _site: Site) -> bool {
     if frame.rgba.len() < (frame.width * frame.height * 4) as usize {
         return false;
     }
-    board_metrics(frame, rect).is_some_and(|m| m.score >= ACCEPT_SCORE)
+    board_metrics(frame, rect, true).is_some_and(|m| m.score >= ACCEPT_SCORE)
 }
 
 #[doc(hidden)]
@@ -1006,11 +1092,11 @@ pub fn detect_debug(frame: &Frame, site: Site) -> String {
             let nl = labels.iter().filter(|&&l| l == 1).count();
             let nd = labels.iter().filter(|&&l| l == 2).count();
             let coarse = coarse_board(&small, &labels, c);
-            let res = try_candidate(frame, &small, c);
+            let res = try_candidate(frame, &small, c, true);
             out += &format!("  {} cand L{:?} D{:?} tol {:.0}: labels l={nl} d={nd}; coarse {:?}; result {:?}\n", if i < n_img { "img" } else { "prior" }, c.light.map(|v| v as u8), c.dark.map(|v| v as u8), c.tol, coarse.map(|c| (c.0 * f as f32, c.1 * f as f32, c.2 * f as f32)), res.map(|r| (r.0.x, r.0.y, r.0.size, r.1)));
             if let Some((x, y, size, _, _)) = coarse {
                 let rect = BoardRect { x: x * f as f32, y: y * f as f32, size: size * f as f32 };
-                out += &format!("     metrics on coarse rect: {:?}\n", board_metrics(frame, &rect).map(|m| m.score));
+                out += &format!("     metrics on coarse rect: {:?}\n", board_metrics(frame, &rect, true).map(|m| m.score));
             }
         }
     }
