@@ -846,6 +846,38 @@ impl Recognizer {
         )
     }
 
+    /// How well `cls` agrees with template `a` on the cells where `a` and `b` disagree (each
+    /// seen at its own best shift). `None` when they hardly differ.
+    fn distinguishing(&self, cls: &[u8], a: usize, b: usize, shift: (i32, i32), hidden: &Hidden) -> Option<f32> {
+        let (ta, tb) = (&self.pieces[a], &self.pieces[b]);
+        let (mut hit, mut n) = (0.0f32, 0.0f32);
+        for j in 0..N as i32 {
+            for i in 0..N as i32 {
+                let (ci, cj) = (i + shift.0, j + shift.1);
+                if !(0..N as i32).contains(&ci) || !(0..N as i32).contains(&cj) {
+                    continue;
+                }
+                let c = cls[(j * N as i32 + i) as usize];
+                if c == UNKNOWN {
+                    continue;
+                }
+                let k = (cj * N as i32 + ci) as usize;
+                let diff = (ta.light[k] - tb.light[k]).abs() + (ta.dark[k] - tb.dark[k]).abs();
+                if diff < 0.5 {
+                    continue;
+                }
+                // Cells the piece would hide into the square are no evidence.
+                if c == BG && ((hidden.main[0] && ta.light[k] >= 0.5) || (hidden.main[1] && ta.dark[k] >= 0.5)) {
+                    continue;
+                }
+                n += diff;
+                let want = if c == LIGHT { ta.light[k] } else if c == DARK { ta.dark[k] } else { 1.0 - ta.light[k].max(ta.dark[k]) };
+                hit += diff * want.clamp(0.0, 1.0);
+            }
+        }
+        (n >= 8.0).then(|| hit / n)
+    }
+
     /// Shape/side fallback for silhouettes that match no template.
     fn fallback(&self, cls: &[u8]) -> Option<char> {
         let mask: Vec<bool> = cls.iter().map(|&c| c == LIGHT || c == DARK).collect();
@@ -918,6 +950,7 @@ impl Recognizer {
             })
             .collect();
         scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut shifts = vec![(0i32, 0i32); self.pieces.len()];
         for sc in scores.iter_mut().take(3) {
             for (dx, dy) in [
                 (-1, 0),
@@ -933,10 +966,27 @@ impl Recognizer {
                 if s > sc.0 {
                     sc.0 = s;
                     sc.1 = v;
+                    shifts[sc.2] = (dx, dy);
                 }
             }
         }
         scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // Close call between two different pieces: whole-silhouette overlap is dominated by the
+        // cells both share (the base, the body), so decide on the cells where they differ.
+        if scores[1].0 > 0.0 && scores[0].0 - scores[1].0 < 0.1 {
+            let (a, b) = (scores[0].2, scores[1].2);
+            if a % 6 != b % 6 {
+                let (sa, sb) = (
+                    self.distinguishing(cls, a, b, shifts[a], &hidden),
+                    self.distinguishing(cls, b, a, shifts[b], &hidden),
+                );
+                if let (Some(sa), Some(sb)) = (sa, sb)
+                    && sb > sa + 0.08
+                {
+                    scores.swap(0, 1);
+                }
+            }
+        }
         let (best, cover, idx) = scores[0];
         let second = scores[1].0;
         if best < 0.45 {

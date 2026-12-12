@@ -147,6 +147,11 @@ function applyPeek(): void {
   dot.style.top = `${Math.max(4, Math.min(hgt - 14, y))}px`;
 }
 
+/** The analysis to draw: none while it belongs to a position other than the one on the board. */
+function drawable(f: AnalysisFrame | null, b: BoardState | null): AnalysisFrame | null {
+  return f && b?.fen && b.fen !== f.fen ? null : f;
+}
+
 // -------------------------------------------------------------- live mode
 async function startLive(): Promise<void> {
   try {
@@ -159,13 +164,14 @@ async function startLive(): Promise<void> {
   }
   await on<AnalysisFrame>(EVT.analysis, (f) => {
     frame = f;
-    renderer.update({ frame });
+    renderer.update({ frame: drawable(frame, boardState) });
     syncChip();
   });
   await on<BoardState>(EVT.board, (b) => {
     boardState = b;
     geometry = b.geometry;
-    renderer.update({ geometry });
+    // A new position hides the previous position's arrows until its own analysis arrives.
+    renderer.update({ geometry, frame: drawable(frame, boardState) });
     applyPeek();
     syncChip();
   });

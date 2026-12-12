@@ -241,6 +241,30 @@ fn castling_field(p: &Placement) -> String {
     s
 }
 
+/// Who is to move in a position still close to the start, judged from how many men each side
+/// has moved (White moves first, so equal counts mean White). `None` once material is missing or
+/// the position is too far from the start for the count to mean anything.
+fn opening_turn(p: &Placement) -> Option<Color> {
+    let start = start_placement();
+    if p.iter().filter(|c| c.is_ascii_alphabetic()).count() != 32 {
+        return None;
+    }
+    let off = |white: bool| {
+        (0..64)
+            .filter(|&i| start[i].is_ascii_uppercase() == white && start[i].is_ascii_alphabetic() && p[i] != start[i])
+            .count()
+    };
+    let (w, b) = (off(true), off(false));
+    if w + b > 6 {
+        return None;
+    }
+    match w.cmp(&b) {
+        std::cmp::Ordering::Equal => Some(Color::White),
+        std::cmp::Ordering::Greater => Some(Color::Black),
+        std::cmp::Ordering::Less => None,
+    }
+}
+
 /// Build a position from a bare placement. Castling rights are assumed when
 /// king and rook stand on their home squares; the side to move is `hint` unless
 /// only the other side makes a legal position.
@@ -432,7 +456,11 @@ impl PositionTracker {
         }
         // Joining a game in progress: the side that did NOT make the highlighted last move is to
         // move. Without a highlight, keep the previous guess (corrected by the first move).
-        let turn = self.mover_hint.map_or(self.turn_hint, other);
+        let turn = self
+            .mover_hint
+            .map(other)
+            .or_else(|| opening_turn(p))
+            .unwrap_or(self.turn_hint);
         match position_from_placement(p, turn) {
             Some(pos) => {
                 self.install(pos, None);

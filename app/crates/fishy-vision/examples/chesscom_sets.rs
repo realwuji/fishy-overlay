@@ -297,6 +297,11 @@ fn main() {
                 if w > 0 {
                     bad_read += 1;
                     line += &format!(" {bname}:{}wrong", w);
+                    for i in 0..64 {
+                        if r.placement[i] != pos[i] {
+                            line += &format!("[{}>{}@{i}]", pos[i], r.placement[i]);
+                        }
+                    }
                 }
                 // Which of all sets would the session pick, and does that pick read the board?
                 let t0 = Instant::now();
