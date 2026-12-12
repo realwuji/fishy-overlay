@@ -355,7 +355,8 @@ const SITE_TILES: { value: Site; label: string; sub: string; title: string }[] =
   { value: 'chessCom', label: 'chess.com', sub: 'Default pieces', title: 'Tuned for chess.com board and piece themes' },
   { value: 'lichess', label: 'lichess', sub: 'Default pieces', title: 'Tuned for the default Lichess board and pieces' },
   { value: 'roChess', label: 'RoChess', sub: 'Roblox', title: 'The RoChess game on Roblox' },
-  { value: 'generic', label: 'Other', sub: 'Duolingo, any board', title: 'Duolingo chess pieces are built in. Any other board needs one calibration.' },
+  { value: 'duolingo', label: 'Duolingo', sub: 'Chess', title: 'Duolingo chess' },
+  { value: 'generic', label: 'Other', sub: 'Any board', title: 'General detector for any board. Needs one calibration.' },
 ];
 
 /** Site preset as a row of small boards in each site's own colours. */

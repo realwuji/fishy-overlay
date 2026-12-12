@@ -106,12 +106,13 @@ struct Bundled {
 /// The bundled sets of `site`, parsed on first use and kept: chess.com has some forty of them
 /// and they are ranked against each other while a session looks for the right one.
 fn bundled(site: Site) -> &'static [Bundled] {
-    static CACHE: [std::sync::OnceLock<Vec<Bundled>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    static CACHE: [std::sync::OnceLock<Vec<Bundled>>; 5] = [const { std::sync::OnceLock::new() }; 5];
     let slot = match site {
         Site::ChessCom => 0,
         Site::Lichess => 1,
         Site::RoChess => 2,
-        Site::Generic => 3,
+        Site::Duolingo => 3,
+        Site::Generic => 4,
     };
     CACHE[slot].get_or_init(|| {
         let raw: &[(&'static str, &'static str)] = match site {
@@ -164,9 +165,9 @@ fn bundled(site: Site) -> &'static [Bundled] {
             ],
             Site::RoChess => &[("default", include_str!("builtin/rochess.json"))],
             Site::Lichess => &[("default", include_str!("builtin/lichess.json"))],
-            // "Other": Duolingo's chess pieces (a dark board, flat pieces), learned from its
-            // start position. Any other app still needs one calibration.
-            Site::Generic => &[("default", include_str!("builtin/duolingo.json"))],
+            // Duolingo's chess pieces, learned from its start position.
+            Site::Duolingo => &[("default", include_str!("builtin/duolingo.json"))],
+            Site::Generic => &[],
         };
         raw.iter()
             .filter_map(|(name, json)| {

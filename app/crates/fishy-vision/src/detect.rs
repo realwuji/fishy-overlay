@@ -43,6 +43,8 @@ pub enum Site {
     Lichess,
     /// chess.com's blue board theme with the RoChess piece artwork.
     RoChess,
+    /// Duolingo's chess (a dark board, flat pieces).
+    Duolingo,
     Generic,
 }
 
@@ -130,17 +132,19 @@ const LICHESS_PRIORS: &[Prior] = &[
     prior([240, 226, 227], [196, 140, 154], 30.0),
 ];
 
-/// Other apps with a bundled piece set. Their two square colours are close together (a dark
-/// theme), so the colour histogram merges them into one peak and only a prior finds them.
-const OTHER_PRIORS: &[Prior] = &[
-    prior([39, 53, 58], [22, 31, 35], 10.0), // Duolingo chess
+/// Duolingo chess. Its two square colours are close together (a dark theme), so the colour
+/// histogram merges them into one peak and only a prior finds them. Used for the Duolingo site
+/// alone: against other boards it would only produce false positives.
+const DUOLINGO_PRIORS: &[Prior] = &[
+    prior([39, 53, 58], [22, 31, 35], 10.0),
 ];
 
 fn priors_for(site: Site) -> Vec<&'static Prior> {
     match site {
-        Site::ChessCom | Site::RoChess => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).chain(OTHER_PRIORS).collect(),
-        Site::Lichess => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).chain(OTHER_PRIORS).collect(),
-        Site::Generic => OTHER_PRIORS.iter().chain(CHESSCOM_PRIORS).chain(LICHESS_PRIORS).collect(),
+        Site::ChessCom | Site::RoChess => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
+        Site::Lichess => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).collect(),
+        Site::Duolingo => DUOLINGO_PRIORS.iter().collect(),
+        Site::Generic => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
     }
 }
 

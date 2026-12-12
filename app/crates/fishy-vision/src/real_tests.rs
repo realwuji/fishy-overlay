@@ -241,12 +241,13 @@ fn builtin_templates_are_small_and_only_for_chesscom_and_lichess() {
     let li = Templates::builtin(Site::Lichess).expect("lichess builtin");
     assert!(serde_json::to_string(&li.data).unwrap().len() < 100_000);
     assert!(Recognizer::new(&li).is_some());
-    assert!(Recognizer::new(&Templates::builtin(Site::Generic).expect("duolingo builtin")).is_some());
+    assert!(Recognizer::new(&Templates::builtin(Site::Duolingo).expect("duolingo builtin")).is_some());
+    assert!(Templates::builtin(Site::Generic).is_none());
 }
 
 #[test]
 fn every_bundled_set_parses_and_the_default_comes_first() {
-    for site in [Site::ChessCom, Site::Lichess, Site::RoChess, Site::Generic] {
+    for site in [Site::ChessCom, Site::Lichess, Site::RoChess, Site::Duolingo] {
         let sets = Templates::builtin_sets(site);
         assert_eq!(sets.first().map(|s| s.0), Some("default"), "{site:?}");
         let mut names: Vec<&str> = sets.iter().map(|s| s.0).collect();
@@ -259,6 +260,7 @@ fn every_bundled_set_parses_and_the_default_comes_first() {
         }
     }
     assert!(Templates::builtin_sets(Site::ChessCom).len() >= 2);
+    assert!(Templates::builtin_sets(Site::Generic).is_empty());
 }
 
 #[test]

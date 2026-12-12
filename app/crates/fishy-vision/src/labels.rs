@@ -122,7 +122,7 @@ fn builtin_labels(site: Site) -> Option<&'static LabelSet> {
     let (cell, json) = match site {
         Site::ChessCom => (&CHESSCOM, include_str!("builtin/chesscom.json")),
         Site::RoChess => (&ROCHESS, include_str!("builtin/rochess.json")),
-        Site::Lichess | Site::Generic => return None,
+        Site::Lichess | Site::Duolingo | Site::Generic => return None,
     };
     cell.get_or_init(|| {
         let data = serde_json::from_str(json).ok()?;

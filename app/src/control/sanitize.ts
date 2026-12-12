@@ -26,7 +26,7 @@ const text = (v: unknown, d: string, max: number): string =>
 
 export const ARROW_STYLES: ArrowStyle[] = ['classic', 'slim', 'dotted', 'pill'];
 export const CORNERS: Corner[] = ['tl', 'tr', 'bl', 'br'];
-export const SITES: Site[] = ['chessCom', 'lichess', 'roChess', 'generic'];
+export const SITES: Site[] = ['chessCom', 'lichess', 'roChess', 'duolingo', 'generic'];
 
 export function recommendedThreads(): number {
   const hw = navigator.hardwareConcurrency || 4;

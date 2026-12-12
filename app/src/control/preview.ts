@@ -47,6 +47,7 @@ const frames = (): AnalysisFrame[] => (demoFrames.length ? demoFrames : FALLBACK
 export const BOARD_THEMES = {
   chessCom: { light: '#eeeed2', dark: '#769656' },
   roChess: { light: '#e4eaf1', dark: '#5f80a2' },
+  duolingo: { light: '#27353a', dark: '#161f23' },
   lichess: { light: '#f0d9b5', dark: '#b58863' },
   generic: { light: '#dfe6ee', dark: '#8497b0' },
 } as const;
@@ -180,7 +181,7 @@ export function createPreview(): { el: HTMLElement; destroy(): void } {
   const unsub = subscribeSettings(() => redraw());
 
   const siteName = h('span', { class: 'pv-site' });
-  reg(() => { siteName.textContent = ({ chessCom: 'chess.com', lichess: 'lichess', roChess: 'RoChess', generic: 'generic' } as const)[getSettings().site]; });
+  reg(() => { siteName.textContent = ({ chessCom: 'chess.com', lichess: 'lichess', roChess: 'RoChess', duolingo: 'Duolingo', generic: 'generic' } as const)[getSettings().site]; });
 
   const el = h('aside', { class: 'preview card', 'aria-label': 'Live preview' },
     h('header', { class: 'pv-head' },
