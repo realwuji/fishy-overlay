@@ -1032,13 +1032,29 @@ pub fn detect_board(frame: &Frame, site: Site) -> Option<BoardRect> {
     // Flat boards first, at every factor: the strict colour check only passes a precisely placed
     // rect. Only then the textured reading, which forgives grain and stains and with them a rect
     // that is a pixel or two off.
-    factors
+    if let Some((r, _)) = factors
         .iter()
         .find_map(|&f| detect_with_factor(frame, site, f, false))
-        .or_else(|| factors.iter().take(2).find_map(|&f| detect_with_factor(frame, site, f, true)))
+    {
+        return Some(r);
+    }
+    // The textured pass keeps the best of all factors: on a board whose squares include the
+    // page's colour a coarse factor can land a whole square off and still score acceptably.
+    let mut best: Option<(BoardRect, f32)> = None;
+    for &f in &factors {
+        if let Some((r, score)) = detect_with_factor(frame, site, f, true)
+            && best.as_ref().is_none_or(|b| score > b.1 + 1e-4)
+        {
+            best = Some((r, score));
+        }
+        if best.as_ref().is_some_and(|b| b.1 >= EARLY_OUT_SCORE) {
+            break;
+        }
+    }
+    best.map(|b| b.0)
 }
 
-fn detect_with_factor(frame: &Frame, site: Site, factor: usize, textured: bool) -> Option<BoardRect> {
+fn detect_with_factor(frame: &Frame, site: Site, factor: usize, textured: bool) -> Option<(BoardRect, f32)> {
     let small = downscale(frame, factor);
     let priors = priors_for(site);
     let peaks = colour_peaks(&small);
@@ -1056,11 +1072,11 @@ fn detect_with_factor(frame: &Frame, site: Site, factor: usize, textured: bool) 
     // 1. Flat colour pairs found in the image itself (theme agnostic).
     for cand in pair_candidates(&small, &peaks, &priors) {
         if consider(&mut best, try_candidate(frame, &small, &cand, textured)) {
-            return best.map(|b| b.0);
+            return best;
         }
     }
     if best.is_some() {
-        return best.map(|b| b.0);
+        return best;
     }
     // 2. Textured themes: nominal prior colours with a wide tolerance.
     for p in priors {
@@ -1073,7 +1089,7 @@ fn detect_with_factor(frame: &Frame, site: Site, factor: usize, textured: bool) 
             break;
         }
     }
-    best.map(|b| b.0)
+    best
 }
 
 /// Cheap re-check that the board is still at `rect` (used to skip full detection every frame).
