@@ -861,6 +861,9 @@ fn board_metrics(frame: &Frame, rect: &BoardRect, textured: bool) -> Option<Metr
     let out_off = (0.05 * s).max(2.5);
     let mut out_n = 0u32;
     let (mut out_light, mut out_dark) = (0u32, 0u32);
+    // Per side, a board that continues alternates light and dark along the edge; a frame or page
+    // is one colour (or one band) the whole way, whatever colour it is.
+    let mut sides: [Vec<bool>; 4] = Default::default();
     for i in 0..8 {
         let t = (i as f32 + 0.5) * s;
         let pts = [
@@ -869,16 +872,23 @@ fn board_metrics(frame: &Frame, rect: &BoardRect, textured: bool) -> Option<Metr
             (rect.x - out_off, rect.y + t),
             (rect.x + rect.size + out_off, rect.y + t),
         ];
-        for (x, y) in pts {
+        for (k, (x, y)) in pts.into_iter().enumerate() {
             if let Some(p) = patch(frame, x, y, pr) {
                 out_n += 1;
                 let (dl, dd) = (d2(p, light), d2(p, dark));
                 if dl <= t2 && dl <= dd {
-                    out_light += 1;
+                    sides[k].push(true);
                 } else if dd <= t2 {
-                    out_dark += 1;
+                    sides[k].push(false);
                 }
             }
+        }
+    }
+    for side in &sides {
+        let flips = side.windows(2).filter(|w| w[0] != w[1]).count();
+        if flips >= 3 {
+            out_light += side.iter().filter(|&&l| l).count() as u32;
+            out_dark += side.iter().filter(|&&l| !l).count() as u32;
         }
     }
     // A board that continues past the rect shows BOTH colours outside it. One colour alone is a
