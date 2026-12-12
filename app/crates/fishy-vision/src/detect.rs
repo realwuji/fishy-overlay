@@ -130,11 +130,17 @@ const LICHESS_PRIORS: &[Prior] = &[
     prior([240, 226, 227], [196, 140, 154], 30.0),
 ];
 
+/// Other apps with a bundled piece set. Their two square colours are close together (a dark
+/// theme), so the colour histogram merges them into one peak and only a prior finds them.
+const OTHER_PRIORS: &[Prior] = &[
+    prior([39, 53, 58], [22, 31, 35], 10.0), // Duolingo chess
+];
+
 fn priors_for(site: Site) -> Vec<&'static Prior> {
     match site {
-        Site::ChessCom | Site::RoChess => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
-        Site::Lichess => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).collect(),
-        Site::Generic => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
+        Site::ChessCom | Site::RoChess => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).chain(OTHER_PRIORS).collect(),
+        Site::Lichess => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).chain(OTHER_PRIORS).collect(),
+        Site::Generic => OTHER_PRIORS.iter().chain(CHESSCOM_PRIORS).chain(LICHESS_PRIORS).collect(),
     }
 }
 
@@ -948,8 +954,11 @@ fn try_candidate(frame: &Frame, s: &Small, c: &Candidate, textured: bool) -> Opt
     // the rect and its eight one-square neighbours.
     let step = rect.size / 8.0;
     let mut best: Option<(BoardRect, f32)> = None;
-    for dy in [0.0, -1.0, 1.0] {
-        for dx in [0.0, -1.0, 1.0] {
+    // (Only in the textured pass: the strict pass must not accept a wrong coarse rect at a
+    // coarse downscale just because a neighbouring position fits well enough.)
+    let shifts: &[f32] = if textured { &[0.0, -1.0, 1.0] } else { &[0.0] };
+    for &dy in shifts {
+        for &dx in shifts {
             let r = BoardRect { x: rect.x + dx * step, y: rect.y + dy * step, size: rect.size };
             if let Some(m) = board_metrics(frame, &r, textured)
                 && best.as_ref().is_none_or(|b| m.score > b.1 + 1e-4)

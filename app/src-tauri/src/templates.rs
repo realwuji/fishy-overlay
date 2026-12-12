@@ -49,7 +49,7 @@ pub fn site_name(site: Site) -> &'static str {
         Site::ChessCom => "chess.com",
         Site::Lichess => "lichess",
         Site::RoChess => "RoChess",
-        Site::Generic => "generic",
+        Site::Generic => "Duolingo",
     }
 }
 
@@ -102,7 +102,7 @@ mod tests {
         let (_, src) = resolve(dir.path(), Site::ChessCom).expect("builtin chess.com");
         assert_eq!(src, Source::BuiltIn);
         assert_eq!(resolve(dir.path(), Site::Lichess).map(|(_, s)| s), Some(Source::BuiltIn));
-        assert!(resolve(dir.path(), Site::Generic).is_none());
+        assert_eq!(resolve(dir.path(), Site::Generic).map(|(_, s)| s), Some(Source::BuiltIn));
         let t = Templates {
             data: serde_json::json!({ "k": [1] }),
         };
@@ -129,7 +129,7 @@ mod tests {
         reset(dir.path(), Site::Lichess).unwrap();
         reset(dir.path(), Site::Lichess).unwrap();
         assert_eq!(resolve(dir.path(), Site::Lichess).unwrap().1, Source::BuiltIn);
-        assert!(resolve(dir.path(), Site::Generic).is_none());
+        assert_eq!(resolve(dir.path(), Site::Generic).map(|(_, s)| s), Some(Source::BuiltIn));
     }
 
     #[test]

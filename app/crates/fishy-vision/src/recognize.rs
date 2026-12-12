@@ -164,7 +164,9 @@ fn bundled(site: Site) -> &'static [Bundled] {
             ],
             Site::RoChess => &[("default", include_str!("builtin/rochess.json"))],
             Site::Lichess => &[("default", include_str!("builtin/lichess.json"))],
-            Site::Generic => &[],
+            // "Other": Duolingo's chess pieces (a dark board, flat pieces), learned from its
+            // start position. Any other app still needs one calibration.
+            Site::Generic => &[("default", include_str!("builtin/duolingo.json"))],
         };
         raw.iter()
             .filter_map(|(name, json)| {

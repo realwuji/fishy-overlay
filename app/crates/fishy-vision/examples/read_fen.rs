@@ -2,7 +2,7 @@
 use fishy_vision::{Frame, Orientation, Site, Templates, detect_board, read_board};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let site = match a.get(1).map(String::as_str) { Some("lichess") => Site::Lichess, Some("rochess") => Site::RoChess, _ => Site::ChessCom };
+    let site = match a.get(1).map(String::as_str) { Some("lichess") => Site::Lichess, Some("rochess") => Site::RoChess, Some("generic") => Site::Generic, _ => Site::ChessCom };
     let o = if a.get(2).map(String::as_str) == Some("black") { Orientation::Black } else { Orientation::White };
     let img = image::open(&a[0]).expect("png").to_rgba8();
     let (w, h) = img.dimensions();
