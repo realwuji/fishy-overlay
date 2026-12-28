@@ -5,6 +5,7 @@
 //! signatures or serde field names (they mirror `app/src/shared/types.ts`).
 
 pub mod analysis;
+pub mod fallback;
 pub mod hardware;
 pub mod uci;
 

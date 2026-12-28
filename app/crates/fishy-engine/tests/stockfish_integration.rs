@@ -312,3 +312,18 @@ fn hash_stays_warm_between_analyses_and_new_game_resets_it() {
         "new_game() clears the hash: {after_reset} vs {warm}"
     );
 }
+
+#[test]
+fn a_fun_mode_position_stockfish_refuses_is_still_analysed() {
+    const SEVEN_QUEENS: &str = "qqqqkqqq/pppppppp/8/8/8/8/PPPPPPPP/QQQQKQQQ w - - 0 1";
+    let cfg = EngineConfig { multi_pv: 2, depth_limit: Some(3), threads: 1, hash_mb: 16, ..EngineConfig::default() };
+    let Some((e, rx)) = engine(cfg) else { return };
+    e.analyze(SEVEN_QUEENS).unwrap();
+    let done = wait_for(&rx, "the fallback result", |u| u.done);
+    assert_eq!(done.fen, SEVEN_QUEENS);
+    assert_eq!(done.lines.len(), 2);
+    assert!(!done.lines[0].pv.is_empty());
+    // The engine must still work for an ordinary position afterwards.
+    e.analyze(START).unwrap();
+    wait_for(&rx, "a normal analysis", |u| u.fen == START && u.depth >= 3);
+}

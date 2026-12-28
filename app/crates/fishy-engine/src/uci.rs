@@ -252,6 +252,8 @@ struct State {
     last_emit: Instant,
     /// Engine name from `id name`.
     name: Option<String>,
+    /// Bumped by every search request; a built-in search thread quits when it no longer matches.
+    fallback_gen: u64,
 }
 
 type Callback = Box<dyn Fn(EngineUpdate) + Send>;
@@ -545,6 +547,7 @@ impl Engine {
                 pending: false,
                 last_emit: Instant::now(),
                 name: None,
+                fallback_gen: 0,
             }),
             stdin: Mutex::new(stdin),
             cb: Mutex::new(Box::new(on_update)),
@@ -725,7 +728,8 @@ impl Engine {
     }
 
     pub fn stop(&self) {
-        let st = lock(&self.shared.state);
+        let mut st = lock(&self.shared.state);
+        st.fallback_gen += 1;
         if st.active {
             // The engine answers with `bestmove`, which produces the final `done` update.
             let _ = self.shared.send("stop");
@@ -768,6 +772,7 @@ impl Engine {
         st.lines.clear();
         st.pending = false;
         st.fen = Some(fen.to_owned());
+        st.fallback_gen += 1;
         let legal = u32::try_from(pos.legal_moves().len()).unwrap_or(u32::MAX);
         if legal == 0 {
             st.expected_lines = 0;
@@ -780,6 +785,28 @@ impl Engine {
             self.shared
                 .send(&format!("setoption name MultiPV value {multi_pv}"))?;
             st.sent_multi_pv = multi_pv;
+        }
+        if crate::fallback::stockfish_rejects(pos) {
+            // Stockfish would answer "Too many pieces"; search with the built-in engine.
+            st.active = false;
+            let generation = st.fallback_gen;
+            let depth = st.cfg.depth_limit.unwrap_or(7).clamp(1, 8);
+            let budget = Duration::from_millis(u64::from(st.cfg.move_time_ms.unwrap_or(2500)));
+            let (shared, pos, fen) = (Arc::clone(&self.shared), pos.clone(), fen.to_owned());
+            thread::spawn(move || {
+                let cancelled = || lock(&shared.state).fallback_gen != generation;
+                crate::fallback::search(&pos, multi_pv as usize, depth, budget, &cancelled, |_, lines| {
+                    shared.deliver(|st| {
+                        if st.fallback_gen != generation {
+                            return None;
+                        }
+                        st.lines = lines.into_iter().map(|l| (l.multipv, l)).collect();
+                        snapshot(st, false)
+                    });
+                });
+                shared.deliver(|st| (st.fallback_gen == generation && st.fen.as_deref() == Some(fen.as_str())).then(|| snapshot(st, true)).flatten());
+            });
+            return Ok(false);
         }
         self.shared.send(&format!("position fen {}", fen.trim()))?;
         let go = match (st.cfg.depth_limit, st.cfg.move_time_ms) {
