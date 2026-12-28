@@ -836,3 +836,61 @@ fn stale_labels_on_the_start_screenshot_both_directions() {
         start,
     );
 }
+
+#[test]
+fn fun_modes_with_many_queens_are_tracked() {
+    // Seven queens a side plus all eight pawns: no game reaches it, but it is on the board.
+    let mut tr = PositionTracker::new();
+    tr.lock_orientation(true);
+    let mut p = ['.'; 64];
+    let back = "qqqqkqqq";
+    for (i, c) in back.chars().enumerate() {
+        p[i] = c;
+        p[56 + i] = c.to_ascii_uppercase();
+        p[8 + i] = 'p';
+        p[48 + i] = 'P';
+    }
+    let reading = Reading {
+        placement: p,
+        orientation: Orientation::White,
+        confidence: 0.95,
+        mover_hint: None,
+        last_move_squares: None,
+    };
+    let mut out = tr.update(&reading);
+    for _ in 0..6 {
+        out = tr.update(&reading);
+    }
+    assert_eq!(out.state, TrackState::Tracking, "{out:?}");
+    assert_eq!(out.fen.as_deref().map(|f| f.split(' ').next().unwrap()), Some("qqqqkqqq/pppppppp/8/8/8/8/PPPPPPPP/QQQQKQQQ"));
+}
+
+#[test]
+fn a_fun_mode_start_is_read_oriented_and_followed_from_whatever_is_there() {
+    let start = Scene::new(start_placement());
+    let frame = render(&start);
+    let rect = detect_board(&frame, Site::ChessCom).expect("board");
+    let (templates, _) = learn_from_start(&frame, &rect).expect("learn");
+    let rec = Recognizer::new(&templates).unwrap();
+    for white_bottom in [true, false] {
+        let mut sc = Scene::new(placement_from_fen(
+            "qqqqkqqq/pppppppp/8/8/8/8/PPPPPPPP/QQQQKQQQ",
+        ));
+        sc.theme = GREEN;
+        sc.white_bottom = white_bottom;
+        let frame = render(&sc);
+        let rect = detect_board(&frame, Site::ChessCom).expect("board");
+        let mut pipe = BoardPipeline::new(OrientationMode::Auto);
+        let mut out = pipe.process(&rec, &frame, &rect, Site::ChessCom, true);
+        for _ in 0..8 {
+            out = pipe.process(&rec, &frame, &rect, Site::ChessCom, false);
+        }
+        assert_eq!(out.tracked.state, TrackState::Tracking, "white_bottom {white_bottom}: {:?}", out.tracked);
+        let want = if white_bottom { Orientation::White } else { Orientation::Black };
+        assert_eq!(out.orientation, Some(want));
+        assert_eq!(
+            out.tracked.fen.as_deref().map(|f| f.split(' ').next().unwrap().to_string()),
+            Some("qqqqkqqq/pppppppp/8/8/8/8/PPPPPPPP/QQQQKQQQ".to_string())
+        );
+    }
+}

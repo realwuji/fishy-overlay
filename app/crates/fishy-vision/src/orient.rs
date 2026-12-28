@@ -114,7 +114,10 @@ fn rotated(p: &Placement) -> Placement {
 /// Placement (board coordinates, index 0 = a8) of the piece-placement field of a FEN.
 pub fn placement_of_fen(fen: &str) -> Option<Placement> {
     let parsed: Fen = fen.trim().parse().ok()?;
-    let pos: Chess = parsed.into_position(CastlingMode::Standard).ok()?;
+    let pos: Chess = parsed
+        .into_position(CastlingMode::Standard)
+        .or_else(|e| e.ignore_too_much_material())
+        .ok()?;
     let board = pos.board();
     let mut p = ['.'; 64];
     for (i, c) in p.iter_mut().enumerate() {
@@ -181,7 +184,11 @@ fn legal_for(p: &Placement, allowed: &[char]) -> bool {
         format!("{board} {t} - - 0 1")
             .parse::<Fen>()
             .ok()
-            .and_then(|f| f.into_position::<Chess>(CastlingMode::Standard).ok())
+            .and_then(|f| {
+                f.into_position::<Chess>(CastlingMode::Standard)
+                    .or_else(|e| e.ignore_too_much_material())
+                    .ok()
+            })
             .is_some()
     })
 }

@@ -301,6 +301,9 @@ fn position_from_placement(p: &Placement, hint: Color) -> Option<Chess> {
         let parsed: Fen = fen.parse().ok()?;
         parsed
             .into_position::<Chess>(CastlingMode::Standard)
+            // Fun modes (seven queens, all-knights...) have more promoted pieces than a game
+            // could produce; that is still a position to analyse.
+            .or_else(|e| e.ignore_too_much_material())
             .or_else(|e| e.ignore_invalid_castling_rights())
             .ok()
     };
