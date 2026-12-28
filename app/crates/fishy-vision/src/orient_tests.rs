@@ -867,6 +867,7 @@ fn fun_modes_with_many_queens_are_tracked() {
 
 #[test]
 fn a_fun_mode_start_is_read_oriented_and_followed_from_whatever_is_there() {
+    use crate::test_support::{GREEN, Scene, placement_from_fen, render, start_placement};
     let start = Scene::new(start_placement());
     let frame = render(&start);
     let rect = detect_board(&frame, Site::ChessCom).expect("board");
