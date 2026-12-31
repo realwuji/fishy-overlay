@@ -1014,6 +1014,13 @@ impl Recognizer {
         (PIECES[idx], conf)
     }
 
+    /// Classify a standalone `N` x `N` picture of one piece on a plain light background (used for
+    /// the icons in Crazyhouse pockets). Returns the piece letter, or `'?'`/`'.'`.
+    pub(crate) fn classify_icon(&self, patch: &[Rgb]) -> (char, f32) {
+        let mut cls = Vec::with_capacity(N * N);
+        self.classify_square(patch, &mut cls)
+    }
+
     /// Diagnostic dump of one screen square: class map and the best template scores.
     #[doc(hidden)]
     pub fn debug_square(&self, frame: &Frame, rect: &BoardRect, r: usize, c: usize) -> String {

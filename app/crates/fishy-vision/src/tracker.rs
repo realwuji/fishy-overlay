@@ -31,9 +31,14 @@
 
 use crate::recognize::{Orientation, Placement, Reading};
 use serde::{Deserialize, Serialize};
+use shakmaty::variant::{Variant, VariantPosition};
 use shakmaty::{
-    CastlingMode, Chess, Color, EnPassantMode, File, Move, Position, Rank, Role, Square, fen::Fen,
+    CastlingMode, Color, EnPassantMode, File, Move, Position, Rank, Role, Square, fen::Fen,
 };
+
+/// The rules in play: normal chess, or Crazyhouse (captured pieces go to the capturer's pocket
+/// and can be dropped on any empty square).
+type Chess = VariantPosition;
 
 /// Stable-but-unexplained frames after which the tracker resyncs.
 pub const RESYNC_FRAMES: u32 = 6;
@@ -102,6 +107,11 @@ pub struct PositionTracker {
     mover_hint: Option<Color>,
     /// The orientation is decided elsewhere (see `orient.rs`); never second-guess it.
     orientation_locked: bool,
+    /// Chess or Crazyhouse.
+    variant: Variant,
+    /// Pocket contents read from the screen (FEN pocket letters, e.g. "Qpp"), used only when a
+    /// position has to be adopted from the picture alone.
+    pocket_hint: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -216,9 +226,13 @@ fn pick(mut matches: Vec<(Vec<Move>, Chess)>) -> Option<(Vec<Move>, Chess)> {
 }
 
 /// Both kings, plausible piece counts: the minimum to adopt a placement.
-fn plausible(p: &Placement) -> bool {
+fn plausible(p: &Placement, max_pawns: usize) -> bool {
     let count = |c: char| p.iter().filter(|&&x| x == c).count();
-    count('K') == 1 && count('k') == 1 && count('P') <= 8 && count('p') <= 8 && !p.contains(&'?')
+    count('K') == 1
+        && count('k') == 1
+        && count('P') <= max_pawns
+        && count('p') <= max_pawns
+        && !p.contains(&'?')
 }
 
 fn castling_field(p: &Placement) -> String {
@@ -269,7 +283,12 @@ fn opening_turn(p: &Placement) -> Option<Color> {
 /// king and rook stand on their home squares; the side to move is `hint` unless
 /// only the other side makes a legal position.
 #[allow(clippy::result_large_err)]
-fn position_from_placement(p: &Placement, hint: Color) -> Option<Chess> {
+fn position_from_placement(
+    p: &Placement,
+    hint: Color,
+    variant: Variant,
+    pockets: Option<&str>,
+) -> Option<Chess> {
     let mut board = String::new();
     for rank in 0..8 {
         let mut empty = 0;
@@ -294,13 +313,17 @@ fn position_from_placement(p: &Placement, hint: Color) -> Option<Chess> {
     }
     let castling = castling_field(p);
     let try_turn = |turn: Color| -> Option<Chess> {
+        let bank = match (variant, pockets) {
+            (Variant::Crazyhouse, Some(bank)) => format!("[{bank}]"),
+            (Variant::Crazyhouse, None) => "[]".to_owned(),
+            _ => String::new(),
+        };
         let fen = format!(
-            "{board} {} {castling} - 0 1",
+            "{board}{bank} {} {castling} - 0 1",
             if turn == Color::White { 'w' } else { 'b' }
         );
         let parsed: Fen = fen.parse().ok()?;
-        parsed
-            .into_position::<Chess>(CastlingMode::Standard)
+        Chess::from_setup(variant, parsed.into_setup(), CastlingMode::Standard)
             // Fun modes (seven queens, all-knights...) have more promoted pieces than a game
             // could produce; that is still a position to analyse.
             .or_else(|e| e.ignore_too_much_material())
@@ -338,7 +361,20 @@ impl PositionTracker {
             turn_hint: Color::White,
             mover_hint: None,
             orientation_locked: false,
+            variant: Variant::Chess,
+            pocket_hint: None,
         }
+    }
+
+    /// A tracker for `variant` (Crazyhouse drops are tracked like any other legal move).
+    pub fn with_variant(variant: Variant) -> Self {
+        PositionTracker { variant, ..Self::new() }
+    }
+
+    /// The pockets seen on screen in the latest frame (FEN letters, upper case = White's).
+    /// `None` clears it. Only used to adopt a position without a move history.
+    pub fn set_pocket_hint(&mut self, pockets: Option<String>) {
+        self.pocket_hint = pockets;
     }
 
     /// Hand the orientation decision to the caller.
@@ -376,7 +412,7 @@ impl PositionTracker {
 
     /// Start tracking from the standard start position with `white_to_move = true`.
     pub fn reset_to_start(&mut self) {
-        self.install(Chess::default(), None);
+        self.install(Chess::new(self.variant), None);
     }
 
     /// Start from an arbitrary known FEN (e.g. puzzle/analysis boards).
@@ -386,8 +422,7 @@ impl PositionTracker {
             .trim()
             .parse()
             .map_err(|e| format!("invalid FEN: {e}"))?;
-        let pos: Chess = parsed
-            .into_position(CastlingMode::Standard)
+        let pos: Chess = Chess::from_setup(self.variant, parsed.into_setup(), CastlingMode::Standard)
             .or_else(|e| e.ignore_too_much_material())
             .or_else(|e| e.ignore_invalid_castling_rights())
             .map_err(|e| format!("illegal position: {e}"))?;
@@ -454,7 +489,17 @@ impl PositionTracker {
     }
 
     fn adopt(&mut self, p: &Placement) -> bool {
-        if !plausible(p) {
+        if !plausible(p, if self.variant == Variant::Crazyhouse { 16 } else { 8 }) {
+            return false;
+        }
+        // Without move history the pockets can only come from the screen; guessing them empty
+        // would make every later drop look illegal.
+        // (A full board of 32 men leaves nothing to be in a pocket.)
+        let pockets = self
+            .pocket_hint
+            .clone()
+            .or_else(|| (p.iter().filter(|c| c.is_ascii_alphabetic()).count() == 32).then(String::new));
+        if self.variant == Variant::Crazyhouse && pockets.is_none() {
             return false;
         }
         // Joining a game in progress: the side that did NOT make the highlighted last move is to
@@ -464,7 +509,7 @@ impl PositionTracker {
             .map(other)
             .or_else(|| opening_turn(p))
             .unwrap_or(self.turn_hint);
-        match position_from_placement(p, turn) {
+        match position_from_placement(p, turn, self.variant, pockets.as_deref()) {
             Some(pos) => {
                 self.install(pos, None);
                 true
@@ -632,10 +677,12 @@ impl PositionTracker {
         let unknown = reading.placement.iter().filter(|&&c| c == '?').count();
         let count = |f: fn(&char) -> bool| reading.placement.iter().filter(|c| f(c)).count();
         // More pieces of one colour than a game can contain: the colours were misread.
-        let impossible = count(char::is_ascii_uppercase) > 16
-            || count(char::is_ascii_lowercase) > 16
-            || reading.placement.iter().filter(|&&c| c == 'P').count() > 8
-            || reading.placement.iter().filter(|&&c| c == 'p').count() > 8;
+        // (In Crazyhouse captured men change sides, so a colour can hold far more.)
+        let (max_men, max_pawns) = if self.variant == Variant::Crazyhouse { (30, 16) } else { (16, 8) };
+        let impossible = count(char::is_ascii_uppercase) > max_men
+            || count(char::is_ascii_lowercase) > max_men
+            || reading.placement.iter().filter(|&&c| c == 'P').count() > max_pawns
+            || reading.placement.iter().filter(|&&c| c == 'p').count() > max_pawns;
         if reading.confidence < MIN_CONFIDENCE || unknown > MAX_UNKNOWN || impossible {
             self.pending = None;
             self.pending_count = 0;

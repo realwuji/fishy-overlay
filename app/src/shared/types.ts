@@ -100,6 +100,8 @@ export interface Settings {
   version: 1;
   acceptedFairPlay: boolean;
   site: Site;
+  /** Crazyhouse: captured pieces go to your pocket and can be dropped (chess.com only). */
+  crazyhouse: boolean;
   arrows: {
     show: boolean;
     count: number;                 // 1..5 candidate arrows drawn

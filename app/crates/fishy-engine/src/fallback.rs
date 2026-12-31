@@ -7,7 +7,8 @@
 //! arrows keep working, not to compete with it.
 
 use crate::uci::{RawLine, Score};
-use shakmaty::{CastlingMode, Chess, Color, EnPassantMode, Move, Position, Role};
+use shakmaty::variant::VariantPosition;
+use shakmaty::{CastlingMode, Color, EnPassantMode, Move, Position, Role};
 use shakmaty::uci::UciMove;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,11 @@ const MATE: i32 = 100_000;
 
 /// Would Stockfish refuse this position? Each side may have at most eight pawns plus
 /// promotions, and every promotion needs a pawn that is no longer on the board.
-pub fn stockfish_rejects(pos: &Chess) -> bool {
+pub fn stockfish_rejects(pos: &VariantPosition) -> bool {
+    // Stockfish has no drops, so Crazyhouse never goes to it.
+    if matches!(pos, VariantPosition::Crazyhouse(_)) {
+        return true;
+    }
     let board = pos.board();
     [Color::White, Color::Black].into_iter().any(|c| {
         let side = board.by_color(c);
@@ -40,7 +45,7 @@ fn value(r: Role) -> i32 {
     }
 }
 
-fn evaluate(pos: &Chess) -> i32 {
+fn evaluate(pos: &VariantPosition) -> i32 {
     let board = pos.board();
     let mut score = 0;
     for (sq, piece) in board.clone() {
@@ -54,6 +59,14 @@ fn evaluate(pos: &Chess) -> i32 {
             _ => centre * 4,
         };
         score += if piece.color == Color::White { v } else { -v };
+    }
+    if let Some(pockets) = pos.pockets() {
+        // A piece in hand can be dropped anywhere, which is worth a little less than having it
+        // on the board only because it is not doing anything yet.
+        for role in [Role::Pawn, Role::Knight, Role::Bishop, Role::Rook, Role::Queen] {
+            let (w, b) = (i32::from(*pockets.white.get(role)), i32::from(*pockets.black.get(role)));
+            score += (w - b) * (value(role) * 9 / 10);
+        }
     }
     if pos.turn() == Color::White { score } else { -score }
 }
@@ -73,16 +86,16 @@ impl Search<'_> {
         }
     }
 
-    fn order(pos: &Chess, moves: &mut [Move]) {
+    fn order(pos: &VariantPosition, moves: &mut [Move]) {
         let board = pos.board();
         moves.sort_by_key(|m| {
             let victim = m.capture().map_or(0, value);
-            let attacker = board.role_at(m.from().unwrap_or(m.to())).map_or(0, value);
+            let attacker = value(m.role());
             -(victim * 10 - attacker / 10 + if m.promotion().is_some() { 800 } else { 0 })
         });
     }
 
-    fn quiesce(&mut self, pos: &Chess, mut alpha: i32, beta: i32) -> i32 {
+    fn quiesce(&mut self, pos: &VariantPosition, mut alpha: i32, beta: i32) -> i32 {
         self.check();
         if self.stopped {
             return 0;
@@ -113,7 +126,7 @@ impl Search<'_> {
         alpha
     }
 
-    fn negamax(&mut self, pos: &Chess, depth: i32, ply: i32, mut alpha: i32, beta: i32) -> i32 {
+    fn negamax(&mut self, pos: &VariantPosition, depth: i32, ply: i32, mut alpha: i32, beta: i32) -> i32 {
         self.check();
         if self.stopped {
             return 0;
@@ -161,7 +174,7 @@ fn score_of(v: i32) -> Score {
 /// `report(depth, lines)` is called with up to `multi_pv` lines, best first. Returns when done
 /// or when `cancelled()` turns true.
 pub fn search(
-    pos: &Chess,
+    pos: &VariantPosition,
     multi_pv: usize,
     max_depth: u32,
     budget: Duration,
@@ -215,13 +228,9 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shakmaty::fen::Fen;
 
-    fn pos(fen: &str) -> Chess {
-        let f: Fen = fen.parse().unwrap();
-        f.into_position::<Chess>(CastlingMode::Standard)
-            .or_else(|e| e.ignore_too_much_material())
-            .unwrap()
+    fn pos(fen: &str) -> VariantPosition {
+        crate::uci::parse_position(fen).unwrap()
     }
 
     #[test]
@@ -243,6 +252,18 @@ mod tests {
         search(&p, 1, 4, Duration::from_secs(5), &|| false, |_, l| best = Some(l));
         let l = best.unwrap();
         assert_eq!(l[0].pv[0], "a1a8");
+        assert_eq!(l[0].score, Score::Mate(1));
+    }
+
+    #[test]
+    fn crazyhouse_drops_are_searched() {
+        // White to move, a queen in hand: the drop Q@d7 is mate.
+        let p = pos("3k4/8/3K4/8/8/8/8/8[Q] w - - 0 1");
+        assert!(stockfish_rejects(&p));
+        let mut best = None;
+        search(&p, 1, 3, Duration::from_secs(5), &|| false, |_, l| best = Some(l));
+        let l = best.unwrap();
+        assert!(l[0].pv[0].contains('@'), "{:?}", l[0].pv);
         assert_eq!(l[0].score, Score::Mate(1));
     }
 

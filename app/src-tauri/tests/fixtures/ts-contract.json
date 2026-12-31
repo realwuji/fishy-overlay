@@ -3,6 +3,7 @@
     "version": 1,
     "acceptedFairPlay": false,
     "site": "chessCom",
+    "crazyhouse": false,
     "arrows": {
       "show": true,
       "count": 3,

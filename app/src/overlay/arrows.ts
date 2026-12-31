@@ -8,12 +8,14 @@ import { blueOf, greenOf, onColor, packRgb, parseColor, redOf, rgba } from './co
 import { Env, font, roundRect, snap, textWidth } from './env';
 
 /** Filled chess glyph (text presentation) for the piece on `from` in `fen`, or '' when unknown. */
-function pieceGlyph(fen: string, from: string): string {
+function pieceGlyph(fen: string, from: string, uci = ''): string {
+  const g: Record<string, string> = { p: '\u265F\uFE0E', n: '\u265E', b: '\u265D', r: '\u265C', q: '\u265B', k: '\u265A' };
+  // A Crazyhouse drop ("N@e5") names the piece itself.
+  if (uci.length > 1 && uci[1] === '@') return g[uci[0].toLowerCase()] ?? '';
   if (!fen || from.length < 2) return '';
   const file = from.charCodeAt(0) - 97, rank = from.charCodeAt(1) - 49;
   if (file < 0 || file > 7 || rank < 0 || rank > 7) return '';
   const ch = fenBoard(fen)[rank * 8 + file].toLowerCase();
-  const g: Record<string, string> = { p: '\u265F\uFE0E', n: '\u265E', b: '\u265D', r: '\u265C', q: '\u265B', k: '\u265A' };
   return g[ch] ?? '';
 }
 
@@ -130,11 +132,17 @@ export class ArrowLayer {
         for (let i = 0; i < frame.candidates.length && n < count; i++) {
           const c = frame.candidates[i];
           if (classIndex(c.cls) > minIdx) continue;
-          if (!parseSquare(c.from, sq)) continue;
-          const ff = sq.file, fr = sq.rank;
+          // A Crazyhouse drop has no from-square: the arrow starts at the mover's pocket.
+          const drop = c.uci.length > 1 && c.uci[1] === '@';
+          let ff = -1, fr = 0;
+          if (!drop) {
+            if (!parseSquare(c.from, sq)) continue;
+            ff = sq.file; fr = sq.rank;
+          }
           if (!parseSquare(c.to, sq)) continue;
-          if (ff === sq.file && fr === sq.rank) continue;
-          this.upsert(env, c, n, ff, fr, sq.file, sq.rank, flipped, animate, fenChanged, st);
+          if (!drop && ff === sq.file && fr === sq.rank) continue;
+          const pocket = drop ? { x: -0.6, y: (frame.sideToMove === 'w') !== flipped ? 7.6 : 0.4 } : null;
+          this.upsert(env, c, n, ff, fr, sq.file, sq.rank, flipped, animate, fenChanged, st, pocket);
           n++;
         }
       }
@@ -150,13 +158,14 @@ export class ArrowLayer {
   private upsert(
     env: Env, c: CandidateMove, rank: number, ff: number, fr: number, tf: number, tr: number,
     flipped: boolean, animate: boolean, fenChanged: boolean, st: Settings,
+    pocket: { x: number; y: number } | null = null,
   ): void {
     let e: Ent | undefined;
     for (let i = 0; i < this.ents.length; i++) {
       if (this.ents[i].key === c.uci) { e = this.ents[i]; break; }
     }
-    const fxT = displayCol(ff, flipped) + 0.5;
-    const fyT = displayRow(fr, flipped) + 0.5;
+    const fxT = pocket ? pocket.x : displayCol(ff, flipped) + 0.5;
+    const fyT = pocket ? pocket.y : displayRow(fr, flipped) + 0.5;
     const txT = displayCol(tf, flipped) + 0.5;
     const tyT = displayRow(tr, flipped) + 0.5;
     const col = this.colorFor(c, rank, st);
@@ -181,7 +190,7 @@ export class ArrowLayer {
     }
     e.live = true;
     e.a.w = 16;
-    e.knight = isKnightMove(ff, fr, tf, tr);
+    e.knight = pocket === null && isKnightMove(ff, fr, tf, tr);
     if (fenChanged && animate && e.a.x > 0.5) { e.pop.x = 0.5; e.pop.v = 0; }
     e.fx.set(fxT, animate); e.fy.set(fyT, animate);
     e.tx.set(txT, animate); e.ty.set(tyT, animate);
@@ -219,7 +228,7 @@ export class ArrowLayer {
       if (!icon && !cs.label) icon = '?';
       const f = font(BADGE_FONT_W, 10);
       // Append the moving piece (a tiny pawn, knight, ...) in the badge's own colours so the move type reads at a glance.
-      const glyph = pieceGlyph(this.fen, e.cand.from);
+      const glyph = pieceGlyph(this.fen, e.cand.from, e.cand.uci);
       const label = glyph && kind !== 'icon' ? `${clipLabel(cs.label)} ${glyph}`.trim() : clipLabel(cs.label);
       e.badge = {
         kind, color, fg: onColor(color), icon, text: label,

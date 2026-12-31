@@ -152,6 +152,9 @@ pub struct PeekSettings {
 pub struct Settings {
     pub accepted_fair_play: bool,
     pub site: Site,
+    /// Crazyhouse rules (pockets and drops); only used with the chess.com site.
+    #[serde(default)]
+    pub crazyhouse: bool,
     pub engine: EngineSettings,
     pub capture: CaptureSettings,
     pub hotkeys: HotkeySettings,
@@ -170,6 +173,7 @@ pub fn default_json() -> Value {
         "version": 1,
         "acceptedFairPlay": false,
         "site": "chessCom",
+        "crazyhouse": false,
         "arrows": {
             "show": true, "count": 3, "style": "classic", "curveKnightMoves": true,
             "opacity": 0.85, "widthScale": 1, "glow": true, "animate": true,

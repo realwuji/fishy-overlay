@@ -8,13 +8,17 @@ pub mod capture;
 pub mod detect;
 pub mod labels;
 pub mod orient;
+pub mod pocket;
 pub mod recognize;
 pub mod tracker;
 
 pub use capture::*;
+/// Rules in play (normal chess or Crazyhouse).
+pub use shakmaty::variant::Variant as GameVariant;
 pub use detect::*;
 pub use labels::{detect_orientation, detect_orientation_with, learn_labels};
 pub use orient::*;
+pub use pocket::{PocketIcon, pocket_letters, read_icons, read_pockets};
 pub use recognize::*;
 pub use tracker::*;
 

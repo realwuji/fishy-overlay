@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use shakmaty::attacks::{attacks as piece_attacks, between, ray};
 use shakmaty::san::SanPlus;
 use shakmaty::uci::UciMove;
-use shakmaty::{Bitboard, Board, Chess, Color, Move, Position, Role, Square};
+use shakmaty::variant::VariantPosition;
+use shakmaty::{Bitboard, Board, Color, Move, Position, Role, Square};
 
 /// Quality of a candidate move, chess.com-style review vocabulary.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -281,7 +282,7 @@ impl Facts {
 }
 
 /// Compute tactic tags and supporting facts for `mv` played in `pos`.
-fn tactic_facts(pos: &Chess, mv: &Move) -> Facts {
+fn tactic_facts(pos: &VariantPosition, mv: &Move) -> Facts {
     let mut f = Facts {
         moved: Some(mv.role()),
         promotion: mv.promotion(),
@@ -639,7 +640,7 @@ struct Prepared {
     pv_san: Vec<String>,
 }
 
-fn prepare(pos: &Chess, line: &RawLine) -> Result<Prepared, EngineError> {
+fn prepare(pos: &VariantPosition, line: &RawLine) -> Result<Prepared, EngineError> {
     let turn = pos.turn();
     let (cp, mate) = white_pov(line.score, turn);
     let win = white_win(cp, mate);

@@ -30,7 +30,7 @@ use fishy_engine::{
     recommended_config,
 };
 use fishy_vision::{
-    BoardPipeline, BoardRect, CaptureTarget, Frame, Orientation, OrientationMode,
+    BoardPipeline, GameVariant, BoardRect, CaptureTarget, Frame, Orientation, OrientationMode,
     OrientationSource, Reading, Recognizer, Templates, TrackState, VisionError, detect_board,
     detect_orientation, grab, has_permission, learn_from_start, list_targets, verify_board,
 };
@@ -101,6 +101,15 @@ fn frame_interval(fps: u32) -> Duration {
 
 /// The engine options to use: with `auto`, threads and hash come from the machine (measured
 /// policy in `fishy_engine::recommended_config`); everything else stays under user control.
+/// Crazyhouse is only available on chess.com.
+fn variant_of(cfg: &Settings) -> GameVariant {
+    if cfg.crazyhouse && cfg.site == fishy_vision::Site::ChessCom {
+        GameVariant::Crazyhouse
+    } else {
+        GameVariant::Chess
+    }
+}
+
 fn engine_config(e: &EngineSettings, hw: &Hardware) -> EngineConfig {
     let (threads, hash_mb) = if e.auto {
         let rec = recommended_config(hw);
@@ -402,6 +411,7 @@ impl Worker {
     fn new(ctx: WorkerContext) -> Result<Worker, String> {
         let cfg = ctx.settings.get();
         let orientation_mode = cfg.capture.orientation;
+        let variant = variant_of(&cfg);
         let engine_path = engine_path::resolve()?;
         let emitter = Arc::new(AnalysisEmitter::new(ctx.app, cfg.engine.min_display_depth));
         let hardware = Hardware::detect();
@@ -438,7 +448,7 @@ impl Worker {
             tracking: false,
             shown_nps: 0,
             nps_at: Instant::now(),
-            pipeline: BoardPipeline::new(orientation_mode),
+            pipeline: BoardPipeline::with_variant(orientation_mode, variant),
             orient_status: None,
             targets_polled: None,
             target: None,
@@ -1135,9 +1145,9 @@ impl Worker {
                 None => self.recover_engine("engine is not running"),
             }
         }
-        if new.site != old.site {
+        if new.site != old.site || variant_of(&new) != variant_of(&old) {
             self.reload_templates();
-            self.pipeline = BoardPipeline::new(new.capture.orientation);
+            self.pipeline = BoardPipeline::with_variant(new.capture.orientation, variant_of(&new));
             self.set_orient_status(None);
             self.rect = None;
             self.last_detect = None;

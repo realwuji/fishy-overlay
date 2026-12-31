@@ -23,7 +23,8 @@
 
 use serde::{Deserialize, Serialize};
 use shakmaty::fen::Fen;
-use shakmaty::{CastlingMode, Chess, Position};
+use shakmaty::variant::{Variant, VariantPosition};
+use shakmaty::{CastlingMode, Position};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -207,13 +208,15 @@ pub fn parse_info_line(text: &str) -> Option<ParsedInfo> {
 /// Parse and validate a FEN into a position. Tolerates a FEN whose en-passant
 /// square is not actually capturable (trackers often emit those) and positions
 /// with unusual material, but rejects anything that is not a playable position.
-pub(crate) fn parse_position(fen: &str) -> Result<Chess, EngineError> {
+pub(crate) fn parse_position(fen: &str) -> Result<VariantPosition, EngineError> {
     let parsed: Fen = fen
         .trim()
         .parse()
         .map_err(|e| EngineError::InvalidFen(format!("{fen}: {e}")))?;
     let reject = |e: &dyn std::fmt::Display| EngineError::InvalidFen(format!("{fen}: {e}"));
-    match parsed.into_position::<Chess>(CastlingMode::Standard) {
+    // A pocket ("[Qn]") only exists in Crazyhouse.
+    let variant = if fen.contains('[') { Variant::Crazyhouse } else { Variant::Chess };
+    match VariantPosition::from_setup(variant, parsed.into_setup(), CastlingMode::Standard) {
         Ok(pos) => Ok(pos),
         Err(e) => {
             // Trackers often emit an en-passant square nobody can capture on; that is harmless.
@@ -768,7 +771,7 @@ impl Engine {
     /// Reset search bookkeeping and send `position`/`go`. Caller holds the state lock and has
     /// already stopped/accounted for any previous search. Returns `true` when the position has no
     /// legal moves (nothing was started).
-    fn begin_search(&self, st: &mut State, fen: &str, pos: &Chess) -> Result<bool, EngineError> {
+    fn begin_search(&self, st: &mut State, fen: &str, pos: &VariantPosition) -> Result<bool, EngineError> {
         st.lines.clear();
         st.pending = false;
         st.fen = Some(fen.to_owned());

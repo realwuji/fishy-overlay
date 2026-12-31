@@ -36,6 +36,7 @@ use crate::{
     tracker::{PositionTracker, TrackState, Tracked},
 };
 use serde::{Deserialize, Serialize};
+use shakmaty::variant::Variant;
 use shakmaty::{CastlingMode, Chess, Position, fen::Fen};
 
 /// Status shown while the orientation is undecided (both fit, or none could be established).
@@ -113,7 +114,12 @@ fn rotated(p: &Placement) -> Placement {
 
 /// Placement (board coordinates, index 0 = a8) of the piece-placement field of a FEN.
 pub fn placement_of_fen(fen: &str) -> Option<Placement> {
-    let parsed: Fen = fen.trim().parse().ok()?;
+    // A Crazyhouse pocket ("[Qn]") is not part of the placement.
+    let plain: String = match (fen.find('['), fen.find(']')) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &fen[..a], &fen[b + 1..]),
+        _ => fen.to_owned(),
+    };
+    let parsed: Fen = plain.trim().parse().ok()?;
     let pos: Chess = parsed
         .into_position(CastlingMode::Standard)
         .or_else(|e| e.ignore_too_much_material())
@@ -573,21 +579,28 @@ pub struct PipelineOutput {
 pub struct BoardPipeline {
     pub resolver: OrientationResolver,
     pub tracker: PositionTracker,
+    variant: Variant,
 }
 
 impl BoardPipeline {
     pub fn new(mode: OrientationMode) -> Self {
-        let mut tracker = PositionTracker::new();
+        Self::with_variant(mode, Variant::Chess)
+    }
+
+    /// A pipeline for `variant` (Crazyhouse also reads the pockets beside the board).
+    pub fn with_variant(mode: OrientationMode, variant: Variant) -> Self {
+        let mut tracker = PositionTracker::with_variant(variant);
         tracker.lock_orientation(true);
         BoardPipeline {
             resolver: OrientationResolver::new(mode),
             tracker,
+            variant,
         }
     }
 
     /// Restart tracking (keeps the orientation decision unless `forget`).
     pub fn reset_tracker(&mut self) {
-        self.tracker = PositionTracker::new();
+        self.tracker = PositionTracker::with_variant(self.variant);
         self.tracker.lock_orientation(true);
     }
 
@@ -630,6 +643,10 @@ impl BoardPipeline {
             return out;
         }
         let reading = recognizer.read(frame, rect, o);
+        if self.variant == Variant::Crazyhouse {
+            let pockets = crate::pocket::read_pockets(frame, rect, o, recognizer);
+            self.tracker.set_pocket_hint(pockets);
+        }
         let mut tracked = self.tracker.update(&reading);
         // The decision is the authority: the tracker's own orientation may lag it by a few frames.
         tracked.orientation = o;

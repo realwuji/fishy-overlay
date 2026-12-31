@@ -1019,3 +1019,58 @@ fn merging_adds_the_missing_kinds_and_refuses_foreign_sets() {
     assert!(!out.merged);
     assert_eq!(out.templates.data, foreign.data);
 }
+
+// ---------------------------------------------------------------------------
+// Crazyhouse
+// ---------------------------------------------------------------------------
+
+mod crazyhouse {
+    use super::*;
+    use shakmaty::variant::{Variant, VariantPosition};
+
+    fn play(pos: &mut VariantPosition, m: &str) {
+        let mv = m.parse::<UciMove>().unwrap().to_move(pos).unwrap_or_else(|e| panic!("illegal {m}: {e}"));
+        pos.play_unchecked(mv);
+    }
+
+    fn reading_of_variant(pos: &VariantPosition) -> Reading {
+        let mut placement = ['.'; 64];
+        let fen = Fen::from_position(pos, EnPassantMode::Legal).to_string();
+        placement.copy_from_slice(&placement_from_fen(fen.split('[').next().unwrap()));
+        Reading { placement, orientation: Orientation::White, confidence: 1.0, mover_hint: None, last_move_squares: None }
+    }
+
+    #[test]
+    fn captures_fill_the_pocket_and_drops_are_followed() {
+        let mut pos = VariantPosition::new(Variant::Crazyhouse);
+        let mut t = PositionTracker::with_variant(Variant::Crazyhouse);
+        t.lock_orientation(true);
+        assert_eq!(feed(&mut t, &reading_of_variant(&pos), 3).state, TrackState::Tracking);
+        for m in ["e2e4", "d7d5", "e4d5", "g8f6", "P@e5", "f6d5"] {
+            play(&mut pos, m);
+            let out = feed(&mut t, &reading_of_variant(&pos), 3);
+            assert_eq!(out.state, TrackState::Tracking, "after {m}");
+            assert_eq!(out.last_move.as_deref(), Some(m), "after {m}: {:?} vs {}", out.fen, Fen::from_position(&pos, EnPassantMode::Legal));
+        }
+        // White dropped its pawn again; Black's capture on d5 is waiting in Black's pocket.
+        let fen = t.update(&reading_of_variant(&pos)).fen.unwrap();
+        assert!(fen.contains("[p]"), "{fen}");
+    }
+
+    #[test]
+    fn adopting_mid_game_needs_the_pockets_from_the_screen() {
+        let mut pos = VariantPosition::new(Variant::Crazyhouse);
+        for m in ["e2e4", "d7d5", "e4d5", "g8f6", "d5d6", "e7d6"] {
+            play(&mut pos, m);
+        }
+        let r = reading_of_variant(&pos);
+        let mut t = PositionTracker::with_variant(Variant::Crazyhouse);
+        t.lock_orientation(true);
+        let out = feed(&mut t, &r, 30);
+        assert_ne!(out.state, TrackState::Tracking, "an empty guess would make every drop illegal");
+        t.set_pocket_hint(Some("Pp".to_string()));
+        let out = feed(&mut t, &r, 30);
+        assert_eq!(out.state, TrackState::Tracking);
+        assert!(out.fen.unwrap().contains("[Pp]"));
+    }
+}

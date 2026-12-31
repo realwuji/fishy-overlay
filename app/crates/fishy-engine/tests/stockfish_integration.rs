@@ -327,3 +327,17 @@ fn a_fun_mode_position_stockfish_refuses_is_still_analysed() {
     e.analyze(START).unwrap();
     wait_for(&rx, "a normal analysis", |u| u.fen == START && u.depth >= 3);
 }
+
+#[test]
+fn crazyhouse_positions_get_drop_suggestions() {
+    // Black is mated by dropping the queen on d7.
+    const FEN: &str = "3k4/8/3K4/8/8/8/8/8[Q] w - - 0 1";
+    let cfg = EngineConfig { multi_pv: 1, depth_limit: Some(3), threads: 1, hash_mb: 16, ..EngineConfig::default() };
+    let Some((e, rx)) = engine(cfg) else { return };
+    e.analyze(FEN).unwrap();
+    let done = wait_for(&rx, "the crazyhouse result", |u| u.done);
+    assert!(done.lines[0].pv[0].contains('@'), "{:?}", done.lines[0].pv);
+    let frame = build_frame(&done, 0).unwrap();
+    assert!(frame.candidates[0].san.contains('@'), "{}", frame.candidates[0].san);
+    assert_eq!(frame.candidates[0].from, "");
+}

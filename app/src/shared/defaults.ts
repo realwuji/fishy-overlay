@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS: Settings = {
   version: 1,
   acceptedFairPlay: false,
   site: 'chessCom',
+  crazyhouse: false,
   arrows: {
     show: true, count: 3, style: 'classic', curveKnightMoves: true,
     opacity: 0.85, widthScale: 1, glow: true, animate: true,
