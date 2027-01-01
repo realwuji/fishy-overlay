@@ -70,3 +70,19 @@ fn an_ordinary_board_is_not_a_four_player_board() {
     let f = Frame { width: w, height: h, rgba, origin_x: 0, origin_y: 0, scale: 1.0 };
     assert!(detect(&f).is_none());
 }
+
+#[test]
+fn reads_a_board_inside_a_browser_page_with_green_at_the_bottom() {
+    // A whole browser window: title bar above, names and clocks in the cut corners.
+    let img = image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/assets/fourp_green_bottom.png")).unwrap().to_rgba8();
+    let (w, h) = img.dimensions();
+    let f = Frame { width: w, height: h, rgba: img.into_raw(), origin_x: 0, origin_y: 0, scale: 1.0 };
+    let b = detect(&f).expect("board in a page");
+    assert!((b.x - 132.0).abs() < 4.0 && (b.y - 70.0).abs() < 4.0 && (b.size - 1680.0).abs() < 6.0, "{b:?}");
+    let r = read(&f, &b);
+    assert_eq!(COLOUR_NAMES[r.bottom_colour], "green");
+    assert_eq!(r.red_seat, 1, "red is on the left");
+    assert_eq!(r.last_mover, Some(1), "red has just moved");
+    // Four cells at the top are hidden behind the "Looking for the board" toast in this capture.
+    assert!(r.unknown <= 4, "{}", r.unknown);
+}

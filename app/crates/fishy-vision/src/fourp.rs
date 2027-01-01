@@ -73,26 +73,48 @@ pub fn detect(f: &Frame) -> Option<Board4> {
         return None;
     }
     let step = 2usize;
-    let mut cols = vec![0u32; w / step + 1];
-    let mut rows = vec![0u32; h / step + 1];
-    for y in (0..h).step_by(step) {
-        for x in (0..w).step_by(step) {
-            let i = (y * w + x) * 4;
-            if is_grey_square([f.rgba[i] as f32, f.rgba[i + 1] as f32, f.rgba[i + 2] as f32]) {
-                cols[x / step] += 1;
-                rows[y / step] += 1;
+    // Counts of grey-square pixels per column / row, optionally only inside a window.
+    let count = |x_range: (usize, usize), y_range: (usize, usize)| -> (Vec<u32>, Vec<u32>) {
+        let mut cols = vec![0u32; w / step + 1];
+        let mut rows = vec![0u32; h / step + 1];
+        for y in (y_range.0..y_range.1.min(h)).step_by(step) {
+            for x in (x_range.0..x_range.1.min(w)).step_by(step) {
+                let i = (y * w + x) * 4;
+                if is_grey_square([f.rgba[i] as f32, f.rgba[i + 1] as f32, f.rgba[i + 2] as f32]) {
+                    cols[x / step] += 1;
+                    rows[y / step] += 1;
+                }
             }
         }
-    }
-    // A column/row belongs to the board when a sizeable run of it is grey squares.
-    let span = |v: &[u32]| -> Option<(usize, usize)> {
-        let min = 16u32;
-        let a = v.iter().position(|&c| c >= min)?;
-        let b = v.iter().rposition(|&c| c >= min)?;
-        Some((a * step, b * step + step))
+        (cols, rows)
     };
-    let (x0, x1) = span(&cols)?;
-    let (y0, y1) = span(&rows)?;
+    // The longest run of lines holding at least `min` grey samples (stray text above or beside the
+    // board, a browser title bar, must not stretch the board).
+    let span = |v: &[u32], min: u32| -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize)> = None;
+        let mut start: Option<usize> = None;
+        for i in 0..=v.len() {
+            let on = i < v.len() && v[i] >= min;
+            match (on, start) {
+                (true, None) => start = Some(i),
+                (false, Some(s0)) => {
+                    let run = (s0 * step, i * step);
+                    if best.is_none_or(|b| run.1 - run.0 > b.1 - b.0) {
+                        best = Some(run);
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        best
+    };
+    let (cols, _) = count((0, w), (0, h));
+    let (x0, x1) = span(&cols, 16)?;
+    let (_, rows) = count((x0, x1), (0, h));
+    let (y0, y1) = span(&rows, ((x1 - x0) / step / 12).max(8) as u32)?;
+    let (cols, _) = count((0, w), (y0, y1));
+    let (x0, x1) = span(&cols, ((y1 - y0) / step / 12).max(8) as u32)?;
     let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
     if bw < 280.0 || bh < 280.0 || (bw - bh).abs() > 0.04 * bw.max(bh) {
         return None;
@@ -100,6 +122,29 @@ pub fn detect(f: &Frame) -> Option<Board4> {
     let size = (bw + bh) / 2.0;
     let board = Board4 { x: x0 as f32, y: y0 as f32, size };
     verify(f, &board).then_some(board)
+}
+
+/// Why `detect` accepted or refused a frame (for `fourp_check`).
+pub fn detect_debug(f: &Frame) -> String {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let mut cols = vec![0u32; w];
+    let mut rows = vec![0u32; h];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            if is_grey_square([f.rgba[i] as f32, f.rgba[i + 1] as f32, f.rgba[i + 2] as f32]) {
+                cols[x] += 1;
+                rows[y] += 1;
+            }
+        }
+    }
+    let first = |v: &[u32], m: u32| v.iter().position(|&c| c >= m);
+    let last = |v: &[u32], m: u32| v.iter().rposition(|&c| c >= m);
+    format!(
+        "grey cols {:?}..{:?} rows {:?}..{:?} (>=30px); any-grey cols {:?}..{:?} rows {:?}..{:?}",
+        first(&cols, 30), last(&cols, 30), first(&rows, 30), last(&rows, 30),
+        first(&cols, 1), last(&cols, 1), first(&rows, 1), last(&rows, 1)
+    )
 }
 
 /// Grey squares in the middle of the edges and none in the cut corners.
@@ -121,7 +166,7 @@ pub fn verify(f: &Frame, b: &Board4) -> bool {
         grey as f32 / tot as f32
     };
     for &(cx, cy) in &[(1, 1), (12, 1), (1, 12), (12, 12), (0, 0), (13, 13)] {
-        if grey_share(cx, cy) > 0.02 {
+        if grey_share(cx, cy) > 0.15 {
             return false;
         }
     }
@@ -314,7 +359,11 @@ pub fn read(f: &Frame, b: &Board4) -> Read4 {
             }
             let l = look(f, b, x, y);
             let i = y * N + x;
-            if !is_grey_square(l.bg) && dist(l.bg, [LIGHT; 3]) > 12.0 && dist(l.bg, [DARK; 3]) > 12.0 {
+            if !is_grey_square(l.bg)
+                && dist(l.bg, [LIGHT; 3]) > 12.0
+                && dist(l.bg, [DARK; 3]) > 12.0
+                && l.bg.iter().cloned().fold(f32::MAX, f32::min) > 110.0
+            {
                 highlighted.push(i);
                 // Which army's tint is it? Mix each colour into the light square and compare.
                 let mut best = (0usize, f32::MAX);

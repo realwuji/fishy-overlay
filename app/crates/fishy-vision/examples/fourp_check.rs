@@ -6,7 +6,7 @@ fn main() {
     let img = image::open(&path).expect("png").to_rgba8();
     let (w, h) = img.dimensions();
     let f = Frame { width: w, height: h, rgba: img.into_raw(), origin_x: 0, origin_y: 0, scale: 1.0 };
-    let Some(b) = detect(&f) else { println!("no board"); return };
+    let Some(b) = detect(&f) else { println!("no board: {}", fishy_vision::fourp::detect_debug(&f)); return };
     println!("board {b:?}");
     let r = read(&f, &b);
     println!("bottom {} red seat {} last mover {:?} pieces {} unknown {} highlighted {:?}", COLOUR_NAMES[r.bottom_colour], r.red_seat, r.last_mover, r.pieces, r.unknown, r.highlighted);
