@@ -229,7 +229,14 @@ export class ArrowLayer {
       const f = font(BADGE_FONT_W, 10);
       // Append the moving piece (a tiny pawn, knight, ...) in the badge's own colours so the move type reads at a glance.
       const glyph = pieceGlyph(this.fen, e.cand.from, e.cand.uci);
-      const label = glyph && kind !== 'icon' ? `${clipLabel(cs.label)} ${glyph}`.trim() : clipLabel(cs.label);
+      const drop = e.cand.uci.length > 1 && e.cand.uci[1] === '@';
+      // A Crazyhouse drop says plainly what to drop and where: "Drop pawn e5".
+      const names: Record<string, string> = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen' };
+      const dropText = drop ? `Drop ${names[e.cand.uci[0].toLowerCase()] ?? 'piece'} ${e.cand.to}` : '';
+      const label = drop
+        ? (kind === 'icon' ? '' : dropText)
+        : glyph && kind !== 'icon' ? `${clipLabel(cs.label)} ${glyph}`.trim() : clipLabel(cs.label);
+      if (drop && kind === 'icon') kind = 'iconText';
       e.badge = {
         kind, color, fg: onColor(color), icon, text: label,
         iconW10: icon ? textWidth(ctx, f, icon) : 0,
