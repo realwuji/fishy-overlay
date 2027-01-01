@@ -125,6 +125,7 @@ export function sanitize(raw: unknown): Settings {
     acceptedFairPlay: bool(r.acceptedFairPlay, D.acceptedFairPlay),
     site: oneOf(r.site, SITES, D.site),
     crazyhouse: bool(r.crazyhouse, D.crazyhouse),
+    fourPlayer: bool(r.fourPlayer, D.fourPlayer),
     arrows: {
       show: bool(a.show, D.arrows.show),
       count: num(a.count, 1, 5, D.arrows.count, true),

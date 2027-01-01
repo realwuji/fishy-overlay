@@ -245,7 +245,7 @@ export class Hud {
       m.h = y + PAD - (compact ? 4 : 2);
       return m;
     }
-    m.sideText = frame.sideToMove === 'w' ? 'White to move' : 'Black to move';
+    m.sideText = frame.sideLabel ?? (frame.sideToMove === 'w' ? 'White to move' : 'Black to move');
     if (o.showDepth) {
       m.stat1 = `depth ${frame.depth}`;
       m.stat2 = frame.nps >= 1e6 ? `${(frame.nps / 1e6).toFixed(2)} Mn/s` : frame.nps >= 1e3 ? `${Math.round(frame.nps / 1e3)} kn/s` : null;
@@ -267,8 +267,9 @@ export class Hud {
         y += 4 + 7;
       } else {
         const wp = m.winPct;
-        m.winLeft = m.wdl ? `White ${m.wdl[0]}%` : `White ${wp.toFixed(1)}%`;
-        m.winRight = m.wdl ? `${m.wdl[2]}% Black` : `${(100 - wp).toFixed(1)}% Black`;
+        const four = frame.grid === 14;
+        m.winLeft = four ? `You ${wp.toFixed(1)}%` : m.wdl ? `White ${m.wdl[0]}%` : `White ${wp.toFixed(1)}%`;
+        m.winRight = four ? `${(100 - wp).toFixed(1)}% Others` : m.wdl ? `${m.wdl[2]}% Black` : `${(100 - wp).toFixed(1)}% Black`;
         y += 4 + 6 + 17;
       }
       y += 4;

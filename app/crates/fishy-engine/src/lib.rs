@@ -6,6 +6,7 @@
 
 pub mod analysis;
 pub mod fallback;
+pub mod fourp;
 pub mod hardware;
 pub mod uci;
 

@@ -92,6 +92,12 @@ pub struct AnalysisFrame {
     /// [`build_frame`]; the shell fills it in.
     #[serde(default)]
     pub target_depth: Option<u32>,
+    /// Squares per side of the board the frame is about; absent means 8. Four-player chess is 14.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<u32>,
+    /// Who is to move, in words, when "White/Black" does not fit (four-player chess).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_label: Option<String>,
 }
 
 /// Maximum number of plies kept in `pv_uci` / `pv_san`.
@@ -712,6 +718,8 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
             ts,
             wdl: None,
             target_depth: None,
+        grid: None,
+        side_label: None,
         });
     }
 
@@ -788,6 +796,8 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
         ts,
         wdl: top.line.wdl.map(|w| wdl_white_pov(w, turn)),
         target_depth: None,
+        grid: None,
+        side_label: None,
     })
 }
 

@@ -3,9 +3,11 @@
 // slide to new squares, fade in/out, and re-colour instead of snapping.
 import type { AnalysisFrame, BoardGeometry, CandidateMove, MoveClass, Settings, TacticTag } from '../shared/types';
 import { Spring, clamp, lerp } from './anim';
-import { classIndex, displayCol, fenBoard, displayRow, isKnightMove, parseSquare } from './chess';
+import { classIndex, displayCol, fenBoard, displayRow, fourPlayerPieceAt, isKnightMove, parseSquare } from './chess';
 import { blueOf, greenOf, onColor, packRgb, parseColor, redOf, rgba } from './color';
 import { Env, font, roundRect, snap, textWidth } from './env';
+
+const glyphSq = { file: 0, rank: 0 };
 
 /** Filled chess glyph (text presentation) for the piece on `from` in `fen`, or '' when unknown. */
 function pieceGlyph(fen: string, from: string, uci = ''): string {
@@ -13,6 +15,10 @@ function pieceGlyph(fen: string, from: string, uci = ''): string {
   // A Crazyhouse drop ("N@e5") names the piece itself.
   if (uci.length > 1 && uci[1] === '@') return g[uci[0].toLowerCase()] ?? '';
   if (!fen || from.length < 2) return '';
+  if (fen.startsWith('4pc:')) {
+    if (!parseSquare(from, glyphSq, 14)) return '';
+    return g[fourPlayerPieceAt(fen, glyphSq.file, glyphSq.rank)] ?? '';
+  }
   const file = from.charCodeAt(0) - 97, rank = from.charCodeAt(1) - 49;
   if (file < 0 || file > 7 || rank < 0 || rank > 7) return '';
   const ch = fenBoard(fen)[rank * 8 + file].toLowerCase();
@@ -103,6 +109,8 @@ export class ArrowLayer {
   private labelVis = new Spring(1, 16, 1, 0.004);
   private fen = '';
   private lastFlipped = false;
+  /** Squares per side of the board being drawn (8, or 14 for four-player chess). */
+  private grid = 8;
   private placed = new Float32Array(96);
   private placedN = 0;
 
@@ -113,6 +121,8 @@ export class ArrowLayer {
     const animate = animateBase && A.animate;
     if (geometry) this.lastFlipped = geometry.flipped;
     const flipped = this.lastFlipped;
+    const grid = frame?.grid === 14 ? 14 : frame ? 8 : this.grid;
+    this.grid = grid;
     this.labelVis.set(st.labels.show ? 1 : 0, animateBase);
 
     const fenChanged = frame !== null && frame.fen !== this.fen;
@@ -136,13 +146,13 @@ export class ArrowLayer {
           const drop = c.uci.length > 1 && c.uci[1] === '@';
           let ff = -1, fr = 0;
           if (!drop) {
-            if (!parseSquare(c.from, sq)) continue;
+            if (!parseSquare(c.from, sq, grid)) continue;
             ff = sq.file; fr = sq.rank;
           }
-          if (!parseSquare(c.to, sq)) continue;
+          if (!parseSquare(c.to, sq, grid)) continue;
           if (!drop && ff === sq.file && fr === sq.rank) continue;
           const pocket = drop ? { x: -0.6, y: (frame.sideToMove === 'w') !== flipped ? 7.6 : 0.4 } : null;
-          this.upsert(env, c, n, ff, fr, sq.file, sq.rank, flipped, animate, fenChanged, st, pocket);
+          this.upsert(env, c, n, ff, fr, sq.file, sq.rank, flipped, animate, fenChanged, st, pocket, grid);
           n++;
         }
       }
@@ -158,16 +168,16 @@ export class ArrowLayer {
   private upsert(
     env: Env, c: CandidateMove, rank: number, ff: number, fr: number, tf: number, tr: number,
     flipped: boolean, animate: boolean, fenChanged: boolean, st: Settings,
-    pocket: { x: number; y: number } | null = null,
+    pocket: { x: number; y: number } | null = null, grid = 8,
   ): void {
     let e: Ent | undefined;
     for (let i = 0; i < this.ents.length; i++) {
       if (this.ents[i].key === c.uci) { e = this.ents[i]; break; }
     }
-    const fxT = pocket ? pocket.x : displayCol(ff, flipped) + 0.5;
-    const fyT = pocket ? pocket.y : displayRow(fr, flipped) + 0.5;
-    const txT = displayCol(tf, flipped) + 0.5;
-    const tyT = displayRow(tr, flipped) + 0.5;
+    const fxT = pocket ? pocket.x : displayCol(ff, flipped, grid) + 0.5;
+    const fyT = pocket ? pocket.y : displayRow(fr, flipped, grid) + 0.5;
+    const txT = displayCol(tf, flipped, grid) + 0.5;
+    const tyT = displayRow(tr, flipped, grid) + 0.5;
     const col = this.colorFor(c, rank, st);
     if (!e) {
       e = {
@@ -306,7 +316,7 @@ export class ArrowLayer {
   ): void {
     const st = this.st;
     if (!st || this.ents.length === 0) return;
-    const s = g.s / 8;
+    const s = g.s / this.grid;
     const order = this.sortBy(true);
     for (let i = 0; i < order.length; i++) this.drawArrow(env, order[i], g.x, g.y, s, alpha);
     if (st.labels.show || this.labelVis.x > 0.01) this.drawLabels(env, g, s, alpha, avoid, avoidBar);

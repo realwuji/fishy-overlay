@@ -1,21 +1,40 @@
 // Chess-notation helpers shared by the renderer and the demo board.
 import { MOVE_CLASSES, type MoveClass } from '../shared/types';
 
-/** Parsed square: file/rank 0..7 (a1 = 0,0). Returns false for malformed input. */
-export function parseSquare(sq: string, out: { file: number; rank: number }): boolean {
-  if (typeof sq !== 'string' || sq.length < 2) return false;
+/** Parsed square: file/rank 0..grid-1 (a1 = 0,0; ranks may have two digits on bigger boards). */
+export function parseSquare(sq: string, out: { file: number; rank: number }, grid = 8): boolean {
+  if (typeof sq !== 'string' || sq.length < 2 || sq.length > 3) return false;
   const f = sq.charCodeAt(0) - 97;
-  const r = sq.charCodeAt(1) - 49;
-  if (f < 0 || f > 7 || r < 0 || r > 7) return false;
+  const digits = sq.slice(1);
+  if (!/^[0-9]{1,2}$/.test(digits)) return false;
+  const r = Number(digits) - 1;
+  if (f < 0 || f >= grid || r < 0 || r >= grid) return false;
   out.file = f;
   out.rank = r;
   return true;
 }
 
-/** Display column (0..7, left to right) for a file. */
-export const displayCol = (file: number, flipped: boolean): number => (flipped ? 7 - file : file);
-/** Display row (0..7, top to bottom) for a rank. */
-export const displayRow = (rank: number, flipped: boolean): number => (flipped ? rank : 7 - rank);
+/** Display column (0..grid-1, left to right) for a file. */
+export const displayCol = (file: number, flipped: boolean, grid = 8): number => (flipped ? grid - 1 - file : file);
+/** Display row (0..grid-1, top to bottom) for a rank. */
+export const displayRow = (rank: number, flipped: boolean, grid = 8): number => (flipped ? rank : grid - 1 - rank);
+
+/**
+ * Piece on a square of a four-player position ("4pc:<turn>:<14 rows, top first, '/'-separated>"),
+ * as a lowercase role letter (p n b r q k), or '' when the square is empty or not a piece.
+ */
+export function fourPlayerPieceAt(fen: string, file: number, rank: number): string {
+  const rows = fen.split(':')[2]?.split('/');
+  const row = rows?.[13 - rank];
+  const ch = row?.[file];
+  if (!ch) return '';
+  const sets = ['PNBRQK', 'pnbrqk', '123456', 'stuvwx'];
+  for (const set of sets) {
+    const i = set.indexOf(ch);
+    if (i >= 0) return 'pnbrqk'[i];
+  }
+  return '';
+}
 
 export const isKnightMove = (ff: number, fr: number, tf: number, tr: number): boolean => {
   const a = Math.abs(ff - tf);

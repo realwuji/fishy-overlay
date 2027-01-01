@@ -45,6 +45,10 @@ export interface AnalysisFrame {
   wdl?: [number, number, number] | null;
   /** Depth the engine is heading for before the display is considered stable. Additive. */
   targetDepth?: number | null;
+  /** Squares per side of the board this frame is about (default 8; four-player chess is 14). */
+  grid?: number | null;
+  /** Who is to move, in words (four-player chess); replaces "White to move". */
+  sideLabel?: string | null;
 }
 
 /** Board position in the OVERLAY window's logical (CSS px) coordinate space. */
@@ -102,6 +106,8 @@ export interface Settings {
   site: Site;
   /** Crazyhouse: captured pieces go to your pocket and can be dropped (chess.com only). */
   crazyhouse: boolean;
+  /** chess.com four-player chess (14x14 board, free-for-all). chess.com only. */
+  fourPlayer: boolean;
   arrows: {
     show: boolean;
     count: number;                 // 1..5 candidate arrows drawn

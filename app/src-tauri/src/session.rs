@@ -15,6 +15,7 @@
 
 use crate::calibration;
 use crate::engine_path;
+use crate::fourp as fourp_mode;
 use crate::geometry::{FrameSpace, board_to_overlay, overlay_rect_for};
 use crate::model::{
     BoardState, EVT_ANALYSIS, EVT_BOARD, EVT_STATUS, EngineStatus, LogicalRect, SessionPhase,
@@ -399,6 +400,11 @@ struct Worker {
     /// Fairy-Stockfish, started the first time a Crazyhouse position needs analysing.
     fairy: Option<Engine>,
     fairy_failed: bool,
+    /// Four-player chess: board, tracker and the search thread.
+    fourp_board: Option<fishy_vision::fourp::Board4>,
+    fourp_tracker: fourp_mode::Tracker,
+    fourp_analyser: fourp_mode::Analyser,
+    fourp_active: bool,
 
     /// Capture-side problem (permission, vanished target, grab error); cleared by a good capture.
     capture_problem: Option<String>,
@@ -416,7 +422,7 @@ impl Worker {
         let orientation_mode = cfg.capture.orientation;
         let variant = variant_of(&cfg);
         let engine_path = engine_path::resolve()?;
-        let emitter = Arc::new(AnalysisEmitter::new(ctx.app, cfg.engine.min_display_depth));
+        let emitter = Arc::new(AnalysisEmitter::new(ctx.app.clone(), cfg.engine.min_display_depth));
         let hardware = Hardware::detect();
         let engine_boot = Some(Self::boot_engine(
             engine_path.clone(),
@@ -462,6 +468,10 @@ impl Worker {
             analysed_fen: None,
             fairy: None,
             fairy_failed: false,
+            fourp_board: None,
+            fourp_tracker: fourp_mode::Tracker::new(),
+            fourp_analyser: fourp_mode::Analyser::new(ctx.app.clone()),
+            fourp_active: false,
             capture_problem: None,
             note: None,
             published: None,
@@ -609,7 +619,12 @@ impl Worker {
         if self.fatal {
             return;
         }
-        let search = if self.last_fen.is_some() {
+        let search = if self.fourp_active {
+            self.last_fen.as_ref().map(|_| {
+                let (depth, done) = self.fourp_analyser.progress();
+                Progress { depth, target: 4, done, nps: 0 }
+            })
+        } else if self.last_fen.is_some() {
             self.emitter.progress()
         } else {
             None
@@ -912,6 +927,12 @@ impl Worker {
     /// `force_detect` bypasses the cache and the retry back-off.
     fn process_frame(&mut self, frame: &Frame, force_detect: bool) -> BoardState {
         let site = self.cfg.site;
+        if self.cfg.four_player && site == fishy_vision::Site::ChessCom {
+            return self.process_frame_four_player(frame, force_detect);
+        }
+        if self.fourp_active {
+            self.leave_four_player();
+        }
         if force_detect {
             self.rect = None;
         }
@@ -1022,6 +1043,82 @@ impl Worker {
             confidence: tracked.confidence,
             calibrated: true,
         }
+    }
+
+    /// Four-player chess: find the 14x14 board, read the four armies, follow the game and search.
+    fn process_frame_four_player(&mut self, frame: &Frame, force_detect: bool) -> BoardState {
+        use fishy_vision::fourp as v4;
+        self.fourp_active = true;
+        if force_detect {
+            self.fourp_board = None;
+        }
+        if let Some(b) = self.fourp_board
+            && !v4::verify(frame, &b)
+        {
+            self.fourp_board = None;
+        }
+        if self.fourp_board.is_none()
+            && (force_detect || self.last_detect.is_none_or(|t| t.elapsed() >= DETECT_RETRY))
+        {
+            self.last_detect = Some(Instant::now());
+            self.fourp_board = v4::detect(frame);
+            if self.fourp_board.is_some() {
+                self.fourp_tracker.reset();
+                self.last_fen = None;
+            }
+        }
+        let Some(b) = self.fourp_board else {
+            self.board_found = false;
+            self.tracking = false;
+            self.fourp_analyser.stop();
+            return BoardState {
+                geometry: None,
+                fen: None,
+                last_move: None,
+                state: TrackState::Lost,
+                confidence: 0.0,
+                calibrated: true,
+            };
+        };
+        self.board_found = true;
+        let read = v4::read(frame, &b);
+        let followed = self.fourp_tracker.update(&read);
+        self.tracking = followed.tracking;
+        let text = self.fourp_tracker.position().map(fishy_engine::fourp::to_text);
+        if followed.changed
+            && let Some(pos) = self.fourp_tracker.position()
+        {
+            let think = Duration::from_millis(u64::from(self.cfg.engine.move_time_ms.unwrap_or(2500)).clamp(800, 10_000));
+            let depth = self.cfg.engine.depth_limit.unwrap_or(8).clamp(2, 10);
+            let lines = (self.cfg.engine.multi_pv as usize).clamp(3, 5);
+            self.fourp_analyser.start(pos, self.fourp_tracker.mover_label(), think, depth, lines);
+            self.last_fen = text.clone();
+        }
+        let overlay = self.overlay_rect.unwrap_or(LogicalRect {
+            x: frame.origin_x as f64,
+            y: frame.origin_y as f64,
+            width: frame.width as f64 / f64::from(frame.scale.max(0.01)),
+            height: frame.height as f64 / f64::from(frame.scale.max(0.01)),
+        });
+        let rect = BoardRect { x: b.x, y: b.y, size: b.size };
+        BoardState {
+            geometry: Some(board_to_overlay(&rect, FrameSpace::from(frame), &overlay, Orientation::White)),
+            fen: text,
+            last_move: self.fourp_tracker.last_move().map(String::from),
+            state: if followed.tracking { TrackState::Tracking } else { TrackState::Lost },
+            confidence: if followed.tracking { 1.0 } else { 0.0 },
+            calibrated: true,
+        }
+    }
+
+    fn leave_four_player(&mut self) {
+        self.fourp_active = false;
+        self.fourp_analyser.stop();
+        self.fourp_tracker.reset();
+        self.fourp_board = None;
+        self.last_fen = None;
+        self.rect = None;
+        self.last_detect = None;
     }
 
     /// Built-in templates only know the default piece set: when they cannot read the board for a
@@ -1224,6 +1321,9 @@ impl Worker {
                 None if self.engine_boot.is_some() => self.pending_config = Some(new_cfg),
                 None => self.recover_engine("engine is not running"),
             }
+        }
+        if new.four_player != old.four_player || new.site != old.site {
+            self.leave_four_player();
         }
         if new.site != old.site || variant_of(&new) != variant_of(&old) {
             // Leaving Crazyhouse frees the second engine.

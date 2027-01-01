@@ -8,6 +8,8 @@ pub mod capture;
 pub mod detect;
 pub mod labels;
 pub mod orient;
+pub mod fourp;
+mod fourp_shapes;
 pub mod pocket;
 pub mod recognize;
 pub mod tracker;

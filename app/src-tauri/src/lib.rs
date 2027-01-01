@@ -17,6 +17,7 @@ mod commands;
 #[cfg(test)]
 mod contract_tests;
 mod engine_path;
+mod fourp;
 mod geometry;
 mod hotkeys;
 mod model;

@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS: Settings = {
   acceptedFairPlay: false,
   site: 'chessCom',
   crazyhouse: false,
+  fourPlayer: false,
   arrows: {
     show: true, count: 3, style: 'classic', curveKnightMoves: true,
     opacity: 0.85, widthScale: 1, glow: true, animate: true,

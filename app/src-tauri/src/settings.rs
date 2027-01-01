@@ -155,6 +155,8 @@ pub struct Settings {
     /// Crazyhouse rules (pockets and drops); only used with the chess.com site.
     #[serde(default)]
     pub crazyhouse: bool,
+    #[serde(default)]
+    pub four_player: bool,
     pub engine: EngineSettings,
     pub capture: CaptureSettings,
     pub hotkeys: HotkeySettings,
@@ -174,6 +176,7 @@ pub fn default_json() -> Value {
         "acceptedFairPlay": false,
         "site": "chessCom",
         "crazyhouse": false,
+        "fourPlayer": false,
         "arrows": {
             "show": true, "count": 3, "style": "classic", "curveKnightMoves": true,
             "opacity": 0.85, "widthScale": 1, "glow": true, "animate": true,

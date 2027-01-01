@@ -4,6 +4,7 @@
     "acceptedFairPlay": false,
     "site": "chessCom",
     "crazyhouse": false,
+    "fourPlayer": false,
     "arrows": {
       "show": true,
       "count": 3,
