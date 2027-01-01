@@ -341,3 +341,45 @@ fn crazyhouse_positions_get_drop_suggestions() {
     assert!(frame.candidates[0].san.contains('@'), "{}", frame.candidates[0].san);
     assert_eq!(frame.candidates[0].from, "");
 }
+
+#[test]
+fn fairy_stockfish_plays_crazyhouse_with_drops() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/binaries");
+    let bin = std::env::var_os("FISHY_FAIRY").map(PathBuf::from).unwrap_or_else(|| {
+        std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("fairy-stockfish-")))
+            .unwrap_or_default()
+    });
+    if !bin.is_file() {
+        eprintln!("SKIP: no Fairy-Stockfish binary (run app/scripts/build-fairy-stockfish.sh)");
+        return;
+    }
+    let net = dir.join("crazyhouse.nnue");
+    let net_s = net.display().to_string();
+    let mut options = vec![("UCI_Variant", "crazyhouse")];
+    if net.is_file() {
+        options.push(("EvalFile", net_s.as_str()));
+    }
+    let cfg = EngineConfig { multi_pv: 2, depth_limit: Some(8), threads: 1, hash_mb: 16, ..EngineConfig::default() };
+    let (tx, rx) = mpsc::channel();
+    let e = Engine::spawn_variant(&bin, cfg, &options, move |u| {
+        let _ = tx.send(u);
+    })
+    .expect("fairy should start");
+    // A position Stockfish refuses, with a mate by dropping the queen.
+    const FEN: &str = "3k4/8/3K4/8/8/8/8/8[Q] w - - 0 1";
+    e.analyze(FEN).unwrap();
+    let done = wait_for(&rx, "fairy's result", |u| u.done);
+    assert_eq!(done.lines[0].pv[0], "Q@d7", "{:?}", done.lines[0]);
+    let frame = build_frame(&done, 0).unwrap();
+    assert!(frame.candidates[0].san.starts_with("Q@d7"), "{}", frame.candidates[0].san);
+    // A busier position: pockets on both sides, analysed to depth 8 with a drop or a move.
+    const BUSY: &str = "r1bqkb1r/ppp2ppp/2n2n2/3pp3/4P3/2N2N2/PPPP1PPP/R1BQKB1R[Pp] w KQkq - 0 5";
+    e.analyze(BUSY).unwrap();
+    let done = wait_for(&rx, "fairy's busy position", |u| u.done && u.fen == BUSY);
+    build_frame(&done, 0).expect("its lines must be playable in our rules");
+}

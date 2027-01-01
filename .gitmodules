@@ -1,3 +1,6 @@
 [submodule "engine/stockfish"]
 	path = engine/stockfish
 	url = https://github.com/official-stockfish/Stockfish
+[submodule "engine/fairy-stockfish"]
+	path = engine/fairy-stockfish
+	url = https://github.com/fairy-stockfish/Fairy-Stockfish.git

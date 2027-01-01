@@ -69,6 +69,41 @@ pub fn resolve() -> Result<PathBuf, String> {
     ))
 }
 
+/// Fairy-Stockfish (plays Crazyhouse) and its network, when they are installed. Without the
+/// binary Crazyhouse falls back to the built-in search, so this is optional.
+pub fn resolve_fairy() -> Option<(PathBuf, Option<PathBuf>)> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let manifest_dir = if cfg!(debug_assertions) {
+        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+    } else {
+        None
+    };
+    let triple = env!("FISHY_TARGET_TRIPLE");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let mut bins = Vec::new();
+    let mut nets = Vec::new();
+    if let Some(dir) = exe_dir.as_deref() {
+        bins.push(dir.join(format!("fairy-stockfish{ext}")));
+        bins.push(dir.join(format!("fairy-stockfish-{triple}{ext}")));
+        nets.push(dir.join(FAIRY_NET));
+        if let Some(parent) = dir.parent() {
+            nets.push(parent.join("Resources").join(FAIRY_NET));
+        }
+    }
+    if let Some(dir) = manifest_dir.as_deref() {
+        bins.push(dir.join("binaries").join(format!("fairy-stockfish-{triple}{ext}")));
+        nets.push(dir.join("binaries").join(FAIRY_NET));
+    }
+    let bin = bins.into_iter().find(|p| p.is_file())?;
+    let net = nets.into_iter().find(|p| p.is_file());
+    Some((bin, net))
+}
+
+/// Name the Crazyhouse network is installed under.
+pub const FAIRY_NET: &str = "crazyhouse.nnue";
+
 #[cfg(test)]
 mod tests {
     use super::*;

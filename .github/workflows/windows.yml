@@ -51,6 +51,9 @@ jobs:
         # x86-64-avx2 runs on any PC from roughly 2013 on; use x86-64-modern/avx512 only if you know the target CPUs.
         run: bash app/scripts/build-stockfish.sh --no-pgo --arch x86-64-avx2 --force
 
+      - name: Build Fairy-Stockfish sidecar (Crazyhouse)
+        run: bash app/scripts/build-fairy-stockfish.sh --no-pgo --arch x86-64-avx2 --force
+
       - name: Install JS dependencies
         working-directory: app
         run: npm ci

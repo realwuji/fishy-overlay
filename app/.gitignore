@@ -3,6 +3,8 @@ node_modules/
 dist/
 src-tauri/gen/
 src-tauri/binaries/stockfish-*
+src-tauri/binaries/fairy-stockfish-*
+src-tauri/binaries/crazyhouse.nnue
 
 # Local-only screenshots (third-party artwork); tests that use them skip when absent.
 crates/fishy-vision/tests/fixtures/local/

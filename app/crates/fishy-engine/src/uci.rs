@@ -262,6 +262,9 @@ struct State {
 type Callback = Box<dyn Fn(EngineUpdate) + Send>;
 
 struct Shared {
+    /// A variant engine (Fairy-Stockfish): it plays positions Stockfish refuses, so the built-in
+    /// fallback search is never used for it.
+    variant_engine: bool,
     state: Mutex<State>,
     stdin: Mutex<ChildStdin>,
     cb: Mutex<Callback>,
@@ -508,6 +511,28 @@ impl Engine {
         cfg: EngineConfig,
         on_update: impl Fn(EngineUpdate) + Send + 'static,
     ) -> Result<Engine, EngineError> {
+        Self::spawn_with(path, cfg, &[], false, on_update)
+    }
+
+    /// Spawn a variant engine such as Fairy-Stockfish: `options` are `(name, value)` pairs sent
+    /// after the handshake (`UCI_Variant`, `EvalFile`, ...). Positions it is given may carry
+    /// Crazyhouse pockets; nothing is redirected to the built-in search.
+    pub fn spawn_variant(
+        path: &Path,
+        cfg: EngineConfig,
+        options: &[(&str, &str)],
+        on_update: impl Fn(EngineUpdate) + Send + 'static,
+    ) -> Result<Engine, EngineError> {
+        Self::spawn_with(path, cfg, options, true, on_update)
+    }
+
+    fn spawn_with(
+        path: &Path,
+        cfg: EngineConfig,
+        options: &[(&str, &str)],
+        variant_engine: bool,
+        on_update: impl Fn(EngineUpdate) + Send + 'static,
+    ) -> Result<Engine, EngineError> {
         if !path.exists() {
             return Err(EngineError::NotFound(path.display().to_string()));
         }
@@ -535,6 +560,7 @@ impl Engine {
         let rx = spawn_reader(stdout);
 
         let shared = Arc::new(Shared {
+            variant_engine,
             state: Mutex::new(State {
                 cfg: cfg.clone(),
                 fen: None,
@@ -576,6 +602,9 @@ impl Engine {
             let mut st = lock(&shared.state);
             st.name = name;
             apply_options(&shared, &mut st, &cfg)?;
+            for (name, value) in options {
+                shared.send(&format!("setoption name {name} value {value}"))?;
+            }
         }
         shared.send("isready")?;
         wait_for(&rx, "readyok", READY_TIMEOUT)?;
@@ -789,7 +818,7 @@ impl Engine {
                 .send(&format!("setoption name MultiPV value {multi_pv}"))?;
             st.sent_multi_pv = multi_pv;
         }
-        if crate::fallback::stockfish_rejects(pos) {
+        if !self.shared.variant_engine && crate::fallback::stockfish_rejects(pos) {
             // Stockfish would answer "Too many pieces"; search with the built-in engine.
             st.active = false;
             let generation = st.fallback_gen;

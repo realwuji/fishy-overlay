@@ -396,6 +396,9 @@ struct Worker {
     last_fen: Option<String>,
     /// Last position handed to the engine (survives `last_fen` resets, which only re-issue it).
     analysed_fen: Option<String>,
+    /// Fairy-Stockfish, started the first time a Crazyhouse position needs analysing.
+    fairy: Option<Engine>,
+    fairy_failed: bool,
 
     /// Capture-side problem (permission, vanished target, grab error); cleared by a good capture.
     capture_problem: Option<String>,
@@ -457,6 +460,8 @@ impl Worker {
             last_detect: None,
             last_fen: None,
             analysed_fen: None,
+            fairy: None,
+            fairy_failed: false,
             capture_problem: None,
             note: None,
             published: None,
@@ -1047,7 +1052,75 @@ impl Worker {
 
     // ---- engine ----------------------------------------------------------
 
+    /// Fairy-Stockfish for Crazyhouse, started on first use. `None` (and a note to the log) when it
+    /// is not installed or will not start: the built-in search then covers Crazyhouse.
+    fn fairy_engine(&mut self) -> Option<&Engine> {
+        if self.fairy.is_none() && !self.fairy_failed {
+            self.fairy_failed = true;
+            if let Some((bin, net)) = engine_path::resolve_fairy() {
+                let mut cfg = engine_config(&self.cfg.engine, &self.hardware);
+                // Two engines must not each take the whole hash.
+                cfg.hash_mb = cfg.hash_mb.min(1024);
+                let net = net.map(|p| p.display().to_string());
+                let mut options = vec![("UCI_Variant", "crazyhouse")];
+                if let Some(n) = net.as_deref() {
+                    options.push(("EvalFile", n));
+                }
+                let em = Arc::clone(&self.emitter);
+                match guard_result(|| {
+                    Engine::spawn_variant(&bin, cfg, &options, move |u| em.handle(u))
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok(e) => {
+                        self.fairy = Some(e);
+                        self.fairy_failed = false;
+                    }
+                    Err(e) => eprintln!("fishy: Fairy-Stockfish did not start ({e}); using the built-in search"),
+                }
+            }
+        }
+        self.fairy.as_ref()
+    }
+
     fn start_analysis(&mut self, fen: String) {
+        // Crazyhouse positions (a pocket in the FEN) go to Fairy-Stockfish.
+        let crazy = fen.contains('[');
+        if crazy {
+            if self.fairy_engine().is_some() {
+                let new_game = progress::needs_new_game(
+                    self.analysed_fen.as_deref(),
+                    &fen,
+                    std::mem::take(&mut self.force_new_game),
+                );
+                if new_game && let Some(f) = self.fairy.as_ref() {
+                    let _ = guard_result(|| f.new_game().map_err(|e| e.to_string()));
+                }
+                self.analysed_fen = Some(fen.clone());
+                self.emitter.expect(&fen);
+                let r = match self.fairy.as_ref() {
+                    Some(e) => guard(|| e.analyze(&fen)),
+                    None => return,
+                };
+                match r {
+                    Ok(Ok(())) => {
+                        self.last_fen = Some(fen);
+                        if let Some(e) = self.engine.as_ref() {
+                            e.stop();
+                        }
+                        return;
+                    }
+                    _ => {
+                        // Fairy failed on this position: drop it and use the built-in search.
+                        if let Some(f) = self.fairy.take() {
+                            let _ = guard(|| f.quit());
+                        }
+                        self.fairy_failed = true;
+                    }
+                }
+            }
+        } else if let Some(f) = self.fairy.as_ref() {
+            f.stop();
+        }
         // Only a genuinely new game clears the engine's hash; ordinary moves keep it warm.
         let new_game = progress::needs_new_game(
             self.analysed_fen.as_deref(),
@@ -1126,6 +1199,13 @@ impl Worker {
         let new_cfg = engine_config(&new.engine, &self.hardware);
         let changed = new_cfg != engine_config(&old.engine, &self.hardware)
             || new.engine.min_display_depth != old.engine.min_display_depth;
+        if changed
+            && let Some(f) = self.fairy.as_ref()
+        {
+            let mut c = new_cfg.clone();
+            c.hash_mb = c.hash_mb.min(1024);
+            let _ = guard_result(|| f.configure(c).map_err(|e| e.to_string()));
+        }
         if changed {
             match self.engine.as_ref() {
                 Some(e) => {
@@ -1146,6 +1226,13 @@ impl Worker {
             }
         }
         if new.site != old.site || variant_of(&new) != variant_of(&old) {
+            // Leaving Crazyhouse frees the second engine.
+            if variant_of(&new) != GameVariant::Crazyhouse
+                && let Some(f) = self.fairy.take()
+            {
+                let _ = guard(|| f.quit());
+            }
+            self.fairy_failed = false;
             self.reload_templates();
             self.pipeline = BoardPipeline::with_variant(new.capture.orientation, variant_of(&new));
             self.set_orient_status(None);
