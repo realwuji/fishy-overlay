@@ -49,6 +49,10 @@ export interface AnalysisFrame {
   grid?: number | null;
   /** Who is to move, in words (four-player chess); replaces "White to move". */
   sideLabel?: string | null;
+  /** Four-player chess: each seat's share of the bar (bottom seat first, clockwise; sums to 1). */
+  shares?: number[] | null;
+  /** Four-player chess: each seat's army colour as #rrggbb, in the same order. */
+  seatColours?: string[] | null;
 }
 
 /** Board position in the OVERLAY window's logical (CSS px) coordinate space. */

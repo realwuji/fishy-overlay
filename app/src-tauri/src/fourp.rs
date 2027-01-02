@@ -48,6 +48,16 @@ impl Tracker {
         self.pos.as_ref()
     }
 
+    /// The army colour of each seat as #rrggbb, bottom seat first.
+    pub fn seat_colours(&self) -> Vec<String> {
+        (0..4)
+            .map(|seat| {
+                let c = fishy_vision::fourp::COLOURS[(self.bottom_colour + seat) % 4];
+                format!("#{:02x}{:02x}{:02x}", c[0] as u8, c[1] as u8, c[2] as u8)
+            })
+            .collect()
+    }
+
     /// Who moves next, in words.
     pub fn mover_label(&self) -> Option<String> {
         let pos = self.pos.as_ref()?;
@@ -326,7 +336,7 @@ impl Analyser {
         (self.depth.load(Ordering::Relaxed) as u32, self.done.load(Ordering::Relaxed) == 1)
     }
 
-    pub fn start(&self, pos: &Position, label: Option<String>, think: Duration, max_depth: u32, lines: usize) {
+    pub fn start(&self, pos: &Position, label: Option<String>, colours: Vec<String>, think: Duration, max_depth: u32, lines: usize) {
         let gen_now = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.depth.store(0, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
@@ -340,6 +350,7 @@ impl Analyser {
         );
         let pos = pos.clone();
         let label = label.clone();
+        let colours = colours.clone();
         std::thread::spawn(move || {
             let cancelled = || generation.load(Ordering::SeqCst) != gen_now;
             let mut last_depth = 0u32;
@@ -352,6 +363,7 @@ impl Analyser {
                     .unwrap_or(wall);
                 let mut frame = build_frame(&pos, lines_now, depth, thinking, ts, lines);
                 frame.side_label = label.clone();
+                frame.seat_colours = Some(colours.clone());
                 let _ = app.emit(EVT_ANALYSIS, &frame);
             };
             rules::search(&pos, max_depth, think, &cancelled, |d, found| {
@@ -375,6 +387,16 @@ impl Analyser {
 
 const ROLE_LETTER: [&str; 7] = ["", "", "N", "B", "R", "Q", "K"];
 const ROLE_NAME: [&str; 7] = ["", "pawn", "knight", "bishop", "rook", "queen", "king"];
+
+/// Each army's share of the evaluation bar: its material (a king counts a little, so a lone king is
+/// still on the bar), nothing for an army that is out.
+fn shares_of(pos: &Position) -> Vec<f64> {
+    let raw: Vec<f64> = (0..4)
+        .map(|s| if pos.alive(s) { f64::from(pos.material(s)) + 400.0 } else { 0.0 })
+        .collect();
+    let total: f64 = raw.iter().sum::<f64>().max(1.0);
+    raw.iter().map(|v| v / total).collect()
+}
 
 fn win_pct(points_cp: i32) -> f64 {
     50.0 + 50.0 * (points_cp as f64 / 700.0).tanh()
@@ -481,6 +503,8 @@ fn build_frame(pos: &Position, lines: &[Line], depth: u32, thinking: bool, ts: u
         target_depth: None,
         grid: Some(N as u32),
         side_label: None,
+        shares: Some(shares_of(pos)),
+        seat_colours: None,
     }
 }
 
@@ -648,5 +672,43 @@ mod tests {
         assert_eq!(t.position().unwrap().turn, 0, "two frames are not enough");
         t.update(&r);
         assert_eq!(t.position().unwrap().turn, 2);
+    }
+
+    #[test]
+    fn an_army_reduced_to_a_grey_king_is_skipped() {
+        // Red (seat 3) has resigned: its pieces are grey and only the dead king is left.
+        let mut p = Position::start();
+        p.turn = 0;
+        for i in 0..N * N {
+            if rules::seat_of(p.cells[i]) == Some(3) {
+                p.cells[i] = rules::DEAD;
+            }
+        }
+        let mut t = Tracker::new();
+        let mut r = read_of(&p, Some(2));
+        r.to_move = Some(0);
+        assert!(t.update(&r).tracking);
+        let pos = t.position().unwrap();
+        assert!(!pos.alive(3));
+        let m = pos.legal_moves().into_iter().find(|m| m.uci() == "d2d4").unwrap();
+        assert_eq!(pos.play(m).turn, 1, "after the bottom player comes the left one, not the dead right army");
+    }
+
+    #[test]
+    fn the_bar_shares_cover_every_living_army() {
+        let mut p = Position::start();
+        let s = shares_of(&p);
+        assert!((s.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(s.iter().all(|v| (*v - 0.25).abs() < 1e-9));
+        for i in 0..N * N {
+            if rules::seat_of(p.cells[i]) == Some(3) {
+                p.cells[i] = rules::DEAD;
+            }
+        }
+        let s = shares_of(&p);
+        assert_eq!(s[3], 0.0);
+        assert!((s[0] - 1.0 / 3.0).abs() < 1e-9);
+        let t = Tracker::new();
+        assert_eq!(t.seat_colours()[0], "#5283ba", "blue at the bottom by default");
     }
 }

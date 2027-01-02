@@ -98,6 +98,12 @@ pub struct AnalysisFrame {
     /// Who is to move, in words, when "White/Black" does not fit (four-player chess).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_label: Option<String>,
+    /// Four-player chess: each seat's share of the bar (bottom seat first, clockwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shares: Option<Vec<f64>>,
+    /// Four-player chess: each seat's army colour (#rrggbb), same order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_colours: Option<Vec<String>>,
 }
 
 /// Maximum number of plies kept in `pv_uci` / `pv_san`.
@@ -720,6 +726,8 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
             target_depth: None,
         grid: None,
         side_label: None,
+        shares: None,
+        seat_colours: None,
         });
     }
 
@@ -798,6 +806,8 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
         target_depth: None,
         grid: None,
         side_label: None,
+        shares: None,
+        seat_colours: None,
     })
 }
 

@@ -169,6 +169,8 @@ fn analysis_frame_wire_names_match_types_ts() {
         target_depth: Some(12),
         grid: None,
         side_label: None,
+        shares: None,
+        seat_colours: None,
     };
     let v = serde_json::to_value(&frame).unwrap();
     let expect: BTreeSet<String> = [

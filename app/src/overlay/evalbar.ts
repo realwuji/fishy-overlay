@@ -25,6 +25,9 @@ export class EvalBar {
   private white = 0xf4f8fc;
   private black = 0x101a26;
   private opts: Settings['evalBar'] | null = null;
+  /** Four-player chess: one share per seat and its colour (null in two-sided games). */
+  private four = [0, 1, 2, 3].map(() => new Spring(0.25, 12, 1, 0.0004));
+  private fourColours: number[] | null = null;
 
   update(frame: AnalysisFrame | null, opts: Settings['evalBar'], animate: boolean): void {
     this.opts = opts;
@@ -40,6 +43,14 @@ export class EvalBar {
       if (frame.mate !== null) share = frame.mate > 0 ? 1 : frame.mate < 0 ? 0 : 0.5;
       else share = clamp(frame.winPct / 100, 0.02, 0.98);
       pawns = frame.evalCp === null ? 0 : clamp(frame.evalCp / 100, -30, 30);
+    }
+    const shares = frame?.shares;
+    const cols = frame?.seatColours;
+    if (shares && cols && shares.length === 4 && cols.length === 4) {
+      this.fourColours = cols.map((c) => parseColor(c));
+      for (let i = 0; i < 4; i++) this.four[i].set(clamp(shares[i], 0, 1), anim);
+    } else {
+      this.fourColours = null;
     }
     this.share.set(share, anim);
     this.pawns.set(pawns, anim);
@@ -71,7 +82,9 @@ export class EvalBar {
     const d = this.live.step(dt);
     const e = this.ld.step(dt);
     const f = this.prog.step(dt);
-    return a || b || c || d || e || f;
+    let g = false;
+    for (let i = 0; i < 4; i++) g = this.four[i].step(dt) || g;
+    return a || b || c || d || e || f || g;
   }
 
   private label(): string {
@@ -144,7 +157,24 @@ export class EvalBar {
     ctx.save();
     roundRect(ctx, bx, by, bw, bh, rad);
     ctx.clip();
-    if (o.style === 'gradient') {
+    if (this.fourColours) {
+      // Four-player chess: one stacked segment per army, the bottom player's at the bottom.
+      let total = 0;
+      for (let i = 0; i < 4; i++) total += Math.max(0, this.four[i].x);
+      total = total || 1;
+      let y = by + bh;
+      for (let i = 0; i < 4; i++) {
+        const h = bh * Math.max(0, this.four[i].x) / total;
+        if (h < 0.5) continue;
+        y -= h;
+        ctx.fillStyle = rgba(this.fourColours[i], 1);
+        ctx.fillRect(bx, y, bw, h + 0.5);
+        if (i > 0) {
+          ctx.fillStyle = 'rgba(10,14,20,0.55)';
+          ctx.fillRect(bx, snap(y + h, dpr) - 0.5, bw, 1);
+        }
+      }
+    } else if (o.style === 'gradient') {
       this.ensureGradients(ctx);
       const blackLen = bh - hw;
       if (blackLen > 0.5) {
@@ -171,10 +201,12 @@ export class EvalBar {
       else ctx.fillRect(bx, by, bw, hw);
     }
     // Equal-eval centre line, so the zero point stays readable while the bar moves.
-    ctx.fillStyle = 'rgba(128,140,158,0.55)';
-    ctx.fillRect(bx, snap(by + bh / 2, dpr) - 0.5, bw, 1);
+    if (!this.fourColours) {
+      ctx.fillStyle = 'rgba(128,140,158,0.55)';
+      ctx.fillRect(bx, snap(by + bh / 2, dpr) - 0.5, bw, 1);
+    }
     // Boundary highlight.
-    if (hw > 1 && hw < bh - 1) {
+    if (!this.fourColours && hw > 1 && hw < bh - 1) {
       ctx.fillStyle = rgba(pal.accent, 0.95);
       ctx.fillRect(bx, snap(yb, dpr) - 1, bw, 2);
     }
@@ -215,7 +247,7 @@ export class EvalBar {
       ctx.restore();
     }
 
-    if (o.showNumber && this.hasFrame && this.live.x > 0.5) {
+    if (o.showNumber && this.hasFrame && this.live.x > 0.5 && !this.fourColours) {
       const whiteLeads = this.mate !== null ? this.mate > 0 : this.share.t >= 0.5;
       // The number sits at the end of the leading side's portion of the bar.
       const atBottom = whiteLeads === whiteBottom;

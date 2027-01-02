@@ -491,6 +491,18 @@ pub fn read(f: &Frame, b: &Board4) -> Read4 {
             };
         }
     }
+    // A player who resigned, timed out or was mated has every piece turned grey except the king,
+    // which stays in colour. A colour with only its king left while grey pieces litter the board
+    // is out of the game: count its king as dead too.
+    let grey = cells.iter().filter(|&&c| c == DEAD).count();
+    if grey >= 6 {
+        for seat in 0..4u8 {
+            let mine: Vec<usize> = (0..N * N).filter(|&i| cells[i] >= 16 && cells[i] / 16 == seat + 1).collect();
+            if mine.len() == 1 && cells[mine[0]] % 16 == 6 {
+                cells[mine[0]] = DEAD;
+            }
+        }
+    }
     let last_mover = {
         let mut counts = [0usize; 4];
         for &t in &tint {

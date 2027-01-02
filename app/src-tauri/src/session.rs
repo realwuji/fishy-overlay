@@ -1091,7 +1091,7 @@ impl Worker {
             let think = Duration::from_millis(u64::from(self.cfg.engine.move_time_ms.unwrap_or(2500)).clamp(800, 10_000));
             let depth = self.cfg.engine.depth_limit.unwrap_or(8).clamp(2, 10);
             let lines = (self.cfg.engine.multi_pv as usize).clamp(3, 5);
-            self.fourp_analyser.start(pos, self.fourp_tracker.mover_label(), think, depth, lines);
+            self.fourp_analyser.start(pos, self.fourp_tracker.mover_label(), self.fourp_tracker.seat_colours(), think, depth, lines);
             self.last_fen = text.clone();
         }
         let overlay = self.overlay_rect.unwrap_or(LogicalRect {
