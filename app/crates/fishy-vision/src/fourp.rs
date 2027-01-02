@@ -320,6 +320,40 @@ fn is_grey_fill(fill: [f32; 3]) -> bool {
     mx - mn < 22.0
 }
 
+/// The player to move: the lit clock. chess.com dims the clocks of everyone else. The four clocks sit
+/// in the cut corners: bottom-right is the bottom player, then clockwise (bottom-left, top-left,
+/// top-right).
+pub fn clock_to_move(f: &Frame, b: &Board4) -> Option<usize> {
+    let c = b.cell();
+    // (x, y) in cells from the board's top-left, at the left edge of each clock box.
+    let spots = [(11.16f32, 11.42f32), (0.66, 11.42), (0.66, 2.58), (11.16, 2.58)];
+    let mut level = [0.0f32; 4];
+    for (seat, (cx, cy)) in spots.iter().enumerate() {
+        let (x0, y0) = (b.x + cx * c, b.y + cy * c);
+        let (mut sum, mut n) = (0.0f32, 0.0f32);
+        let span = (c * 0.05).max(1.0);
+        let mut j = -span;
+        while j <= span {
+            let mut i = -span;
+            while i <= span {
+                let v = px(f, (x0 + i) as i64, (y0 + j) as i64);
+                sum += v.iter().cloned().fold(0.0, f32::max);
+                n += 1.0;
+                i += 1.0;
+            }
+            j += 1.0;
+        }
+        level[seat] = sum / n;
+    }
+    // Every clock must be a coloured box (not page background) to count.
+    if level.iter().any(|&l| l < 60.0) {
+        return None;
+    }
+    let (best, top) = level.iter().enumerate().fold((0, 0.0f32), |a, (i, &l)| if l > a.1 { (i, l) } else { a });
+    let second = level.iter().enumerate().filter(|(i, _)| *i != best).map(|(_, &l)| l).fold(0.0, f32::max);
+    (top - second >= 18.0).then_some(best)
+}
+
 /// A reading of the board.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Read4 {
@@ -336,6 +370,8 @@ pub struct Read4 {
     pub unknown: usize,
     /// Colour index of the bottom army.
     pub bottom_colour: usize,
+    /// Seat whose clock is lit (the player to move), when one stands out from the others.
+    pub to_move: Option<usize>,
 }
 
 /// Read every square.
@@ -471,6 +507,7 @@ pub fn read(f: &Frame, b: &Board4) -> Read4 {
         pieces,
         unknown,
         bottom_colour,
+        to_move: clock_to_move(f, b),
     }
 }
 

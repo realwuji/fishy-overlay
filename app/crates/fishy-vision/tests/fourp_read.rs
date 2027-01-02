@@ -53,6 +53,8 @@ fn finds_the_board_and_reads_all_four_armies() {
     assert_eq!(at(12, 7), 0);
     assert_eq!(at(10, 7), piece(3, PAWN));
     assert_eq!(r.highlighted.len(), 2);
+    // Blue (bottom) has the lit clock: it is blue's turn.
+    assert_eq!(r.to_move, Some(0));
 }
 
 #[test]
@@ -83,6 +85,8 @@ fn reads_a_board_inside_a_browser_page_with_green_at_the_bottom() {
     assert_eq!(COLOUR_NAMES[r.bottom_colour], "green");
     assert_eq!(r.red_seat, 1, "red is on the left");
     assert_eq!(r.last_mover, Some(1), "red has just moved");
+    // Blue is at the top-left here and has the lit clock: seat 2 (top) is to move.
+    assert_eq!(r.to_move, Some(2));
     // Four cells at the top are hidden behind the "Looking for the board" toast in this capture.
     assert!(r.unknown <= 4, "{}", r.unknown);
 }

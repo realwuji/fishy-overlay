@@ -25,6 +25,8 @@ pub struct Tracker {
     pending: Option<(Vec<u8>, u32)>,
     /// Colour index of the army at the bottom, from the latest reading.
     bottom_colour: usize,
+    /// A lit clock that disagrees with the tracked turn, and for how many frames in a row.
+    clock_vote: Option<(usize, u32)>,
 }
 
 pub struct Followed {
@@ -35,7 +37,7 @@ pub struct Followed {
 
 impl Tracker {
     pub fn new() -> Tracker {
-        Tracker { pos: None, last_move: None, pending: None, bottom_colour: 1 }
+        Tracker { pos: None, last_move: None, pending: None, bottom_colour: 1, clock_vote: None }
     }
 
     pub fn reset(&mut self) {
@@ -83,11 +85,35 @@ impl Tracker {
         let mut changed = kill_grey(pos, &r.cells);
         if pos.cells.as_slice() == r.cells.as_slice() {
             self.pending = None;
+            // The lit clock is the truth about whose turn it is (skipped players, timeouts).
+            match r.to_move {
+                Some(t) if t != pos.turn && pos.alive(t) => {
+                    let n = match self.clock_vote {
+                        Some((v, n)) if v == t => n + 1,
+                        _ => 1,
+                    };
+                    self.clock_vote = Some((t, n));
+                    if n >= 3 {
+                        pos.turn = t;
+                        self.clock_vote = None;
+                        changed = true;
+                    }
+                }
+                _ => self.clock_vote = None,
+            }
             return Followed { changed, tracking: true };
         }
         if let Some((next, last)) = explain(pos, &r.cells) {
             *pos = next;
             self.last_move = Some(last.uci());
+            self.pending = None;
+            return Followed { changed: true, tracking: true };
+        }
+        // Moves our rules do not generate (castling, en passant, odd promotions) or a player who
+        // was skipped: read the move straight off the squares that changed.
+        if let Some((next, uci)) = infer(pos, &r.cells, r.last_mover) {
+            *pos = next;
+            self.last_move = Some(uci);
             self.pending = None;
             return Followed { changed: true, tracking: true };
         }
@@ -158,6 +184,83 @@ fn explain(pos: &Position, screen: &[u8]) -> Option<(Position, Move)> {
     go(pos, screen, MAX_MISSED_PLIES, None)
 }
 
+/// One move read off the difference between the tracked position and the screen, whatever the rules
+/// say: a piece leaves a square and a piece of the same army arrives on another (promotion changes
+/// what it is), optionally with a castling rook or an en-passant victim alongside.
+fn infer(pos: &Position, screen: &[u8], last_mover: Option<usize>) -> Option<(Position, String)> {
+    let changed: Vec<usize> = (0..N * N).filter(|&i| pos.cells[i] != screen[i]).collect();
+    if changed.is_empty() || changed.len() > 4 {
+        return None;
+    }
+    let seat_at = |c: u8| rules::seat_of(c);
+    // Squares the mover vacated (a piece of the army is gone) and squares it now occupies.
+    let mut seats: Vec<usize> = changed
+        .iter()
+        .filter_map(|&i| seat_at(pos.cells[i]).filter(|_| screen[i] == rules::EMPTY))
+        .collect();
+    seats.sort_unstable();
+    seats.dedup();
+    // The mover: the army whose pieces moved; when several vanished squares belong to others, it
+    // is the one that also gained a piece on a changed square.
+    let mover = changed
+        .iter()
+        .filter_map(|&i| seat_at(screen[i]))
+        .find(|s| changed.iter().any(|&j| seat_at(pos.cells[j]) == Some(*s) && screen[j] == rules::EMPTY))?;
+    if let Some(l) = last_mover
+        && l != mover
+    {
+        return None;
+    }
+    let from: Vec<usize> = changed
+        .iter()
+        .copied()
+        .filter(|&i| seat_at(pos.cells[i]) == Some(mover) && screen[i] == rules::EMPTY)
+        .collect();
+    let to: Vec<usize> = changed
+        .iter()
+        .copied()
+        .filter(|&i| seat_at(screen[i]) == Some(mover) && seat_at(pos.cells[i]) != Some(mover))
+        .collect();
+    // Anything else that changed must be the mover's victims (enemy or dead pieces removed).
+    let others_ok = changed.iter().all(|&i| {
+        from.contains(&i)
+            || to.contains(&i)
+            || (screen[i] == rules::EMPTY && pos.cells[i] != rules::EMPTY)
+    });
+    if !others_ok {
+        return None;
+    }
+    let (main_from, main_to) = match (from.len(), to.len()) {
+        (1, 1) => (from[0], to[0]),
+        // Castling: the king's squares are the move; the rook goes along.
+        (2, 2) => {
+            let king_from = *from.iter().find(|&&i| rules::role_of(pos.cells[i]) == rules::KING)?;
+            let king_to = *to.iter().find(|&&i| rules::role_of(screen[i]) == rules::KING)?;
+            (king_from, king_to)
+        }
+        _ => return None,
+    };
+    let mut next = pos.clone();
+    next.cells = {
+        let mut c = pos.cells;
+        for i in 0..N * N {
+            if changed.contains(&i) {
+                c[i] = screen[i];
+            }
+        }
+        c
+    };
+    let mut t = (mover + 1) % 4;
+    for _ in 0..4 {
+        if next.alive(t) {
+            break;
+        }
+        t = (t + 1) % 4;
+    }
+    next.turn = t;
+    Some((next, format!("{}{}", rules::square_name(main_from), rules::square_name(main_to))))
+}
+
 /// Take the screen as the game: the start position (red moves first), or a mid-game position when
 /// the last mover's highlight says whose turn is next.
 fn adopt(r: &Read4) -> Option<Position> {
@@ -175,8 +278,11 @@ fn adopt(r: &Read4) -> Option<Position> {
     if is_start {
         return Some(pos);
     }
-    let last = r.last_mover?;
-    let mut t = (last + 1) % 4;
+    let mut t = match (r.to_move, r.last_mover) {
+        (Some(t), _) => t,
+        (None, Some(last)) => (last + 1) % 4,
+        (None, None) => return None,
+    };
     for _ in 0..4 {
         if pos.alive(t) {
             break;
@@ -391,6 +497,7 @@ mod tests {
             pieces: 64,
             unknown: 0,
             bottom_colour: 1,
+            to_move: None,
         }
     }
 
@@ -472,5 +579,74 @@ mod tests {
         let f = build_frame(&p, &[line], 3, true, 8, 5);
         assert_eq!(f.side_to_move, "b");
         assert_eq!(f.candidates[0].score_cp, Some(-120));
+    }
+
+    #[test]
+    fn reads_castling_and_en_passant_style_moves_off_the_squares() {
+        let mut t = Tracker::new();
+        let p = Position::start();
+        // Bishop and knight have moved away: join mid-game (red just moved, bottom is next).
+        let mut ready = p.clone();
+        for x in [8, 9] {
+            ready.cells[rules::idx(x, 0)] = rules::EMPTY;
+        }
+        assert!(t.update(&read_of(&ready, Some(3))).tracking);
+        let mut castled = ready.clone();
+        castled.cells[rules::idx(7, 0)] = rules::EMPTY;
+        castled.cells[rules::idx(10, 0)] = rules::EMPTY;
+        castled.cells[rules::idx(9, 0)] = rules::piece(0, rules::KING);
+        castled.cells[rules::idx(8, 0)] = rules::piece(0, rules::ROOK);
+        let f = t.update(&read_of(&castled, Some(0)));
+        assert!(f.changed);
+        assert_eq!(t.position().unwrap().cells, castled.cells);
+        assert_eq!(t.last_move(), Some("h1j1"));
+        assert_eq!(t.position().unwrap().turn, 1);
+    }
+
+    #[test]
+    fn a_skipped_player_does_not_break_the_turn_order() {
+        let mut t = Tracker::new();
+        let mut p = Position::start();
+        p.turn = 3;
+        t.update(&read_of(&p, None));
+        // Red moves, then blue is gone (pieces grey) and yellow moves before the next frame.
+        let m = p.legal_moves().into_iter().find(|m| m.uci() == "m8k8").unwrap();
+        let mut q = p.play(m);
+        for i in 0..N * N {
+            if rules::seat_of(q.cells[i]) == Some(0) {
+                q.cells[i] = rules::DEAD;
+            }
+        }
+        q.turn = 1;
+        let m = q.legal_moves().into_iter().find(|m| m.uci() == "d2d4" || m.uci() == "b7d7").unwrap();
+        let q2 = q.play(m);
+        let f = t.update(&read_of(&q2, Some(1)));
+        assert!(f.changed && f.tracking);
+        assert_eq!(t.position().unwrap().cells, q2.cells);
+    }
+
+    #[test]
+    fn the_lit_clock_decides_whose_turn_it_is() {
+        let mut p = Position::start();
+        p.turn = 3;
+        let m = p.legal_moves().into_iter().find(|m| m.uci() == "m8k8").unwrap();
+        let q = p.play(m); // blue (0) is next by the rules, but the clock says green (2): blue is out
+        // Joining mid-game with the clock lit on seat 2 and no highlight.
+        let mut r = read_of(&q, None);
+        r.to_move = Some(2);
+        let mut t = Tracker::new();
+        assert!(t.update(&r).tracking);
+        assert_eq!(t.position().unwrap().turn, 2);
+        // Tracking already: a clock that disagrees for three frames corrects the turn.
+        let mut t = Tracker::new();
+        t.update(&read_of(&q, Some(3)));
+        assert_eq!(t.position().unwrap().turn, 0);
+        let mut r = read_of(&q, Some(3));
+        r.to_move = Some(2);
+        t.update(&r);
+        t.update(&r);
+        assert_eq!(t.position().unwrap().turn, 0, "two frames are not enough");
+        t.update(&r);
+        assert_eq!(t.position().unwrap().turn, 2);
     }
 }
