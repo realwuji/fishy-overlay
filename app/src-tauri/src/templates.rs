@@ -13,6 +13,8 @@ pub fn path_for(dir: &Path, site: Site) -> PathBuf {
         Site::Lichess => "lichess",
         Site::RoChess => "rochess",
         Site::Duolingo => "duolingo",
+        Site::Levy => "levy",
+        Site::TopHat => "topHat",
         Site::Generic => "generic",
     };
     dir.join(format!("templates-{slug}.json"))
@@ -51,6 +53,8 @@ pub fn site_name(site: Site) -> &'static str {
         Site::Lichess => "lichess",
         Site::RoChess => "RoChess",
         Site::Duolingo => "Duolingo",
+        Site::Levy => "Levy board",
+        Site::TopHat => "top hat board",
         Site::Generic => "generic",
     }
 }

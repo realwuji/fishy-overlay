@@ -10,7 +10,7 @@ import { markBoard } from '../ui/boardmark';
 import { h, icon, isMac, spinner } from '../dom';
 import { checkFen } from '../sanitize';
 import { edit, getSettings, settingsSaved } from '../store';
-import { at, button, hotkeyInput, keycaps, reg, segmented, slider, toggle, type Bind } from '../ui/controls';
+import { at, button, hotkeyInput, keycaps, reg, segmented, select, slider, toggle, type Bind } from '../ui/controls';
 import { callout, card, foldCard, field, sectionShell } from '../ui/layout';
 import { openFairPlay, openModeConsent } from '../ui/modal';
 import { navigate } from '../nav';
@@ -462,16 +462,27 @@ const SITE_TILES: { value: Site; label: string; sub: string; title: string }[] =
   { value: 'lichess', label: 'lichess', sub: 'Default pieces', title: 'Tuned for the default Lichess board and pieces' },
   { value: 'roChess', label: 'RoChess', sub: 'Roblox', title: 'The RoChess game on Roblox' },
   { value: 'duolingo', label: 'Duolingo', sub: 'Chess', title: 'Duolingo chess' },
-  { value: 'generic', label: 'Other', sub: 'Any board', title: 'General detector for any board. Needs one calibration.' },
+  { value: 'generic', label: 'Other', sub: 'More boards', title: 'Special boards, or any other board' },
 ];
+
+/** The boards behind the Other tile. */
+const OTHER_BOARDS: { value: Site; label: string }[] = [
+  { value: 'generic', label: 'Any board (calibrate once)' },
+  { value: 'levy', label: 'Levy board' },
+  { value: 'topHat', label: 'Top hat board' },
+];
+const isOther = (s: Site) => OTHER_BOARDS.some((o) => o.value === s);
 
 /** Site preset as a row of small boards in each site's own colours. */
 function siteTiles(): HTMLElement {
   const b: Bind<Site> = at('site');
+  // Other stands for every board in its dropdown.
+  const tile = (): Site => (isOther(b.get()) ? 'generic' : b.get());
+  const choose = (s: Site) => { if (s !== tile()) b.set(s); };
   const btns = SITE_TILES.map((t) => {
     const th = BOARD_THEMES[t.value];
     return h('button', {
-      type: 'button', class: 'site-tile', role: 'radio', title: t.title, onclick: () => b.set(t.value),
+      type: 'button', class: 'site-tile', role: 'radio', title: t.title, onclick: () => choose(t.value),
       style: `--l:${th.light};--d:${th.dark}`,
     }, h('span', { class: 'site-board', 'aria-hidden': 'true' }), h('span', { class: 'site-name' }, t.label), h('span', { class: 'site-sub' }, t.sub),
     h('span', { class: 'site-check', 'aria-hidden': 'true' }, icon('check', 12)));
@@ -482,13 +493,13 @@ function siteTiles(): HTMLElement {
       const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
       if (!dir) return;
       e.preventDefault();
-      const i = (SITE_TILES.findIndex((x) => x.value === b.get()) + dir + SITE_TILES.length) % SITE_TILES.length;
-      b.set(SITE_TILES[i].value);
+      const i = (SITE_TILES.findIndex((x) => x.value === tile()) + dir + SITE_TILES.length) % SITE_TILES.length;
+      choose(SITE_TILES[i].value);
       btns[i].focus();
     },
   }, btns);
   reg(() => {
-    const cur = b.get();
+    const cur = tile();
     btns.forEach((el, i) => {
       const on = SITE_TILES[i].value === cur;
       el.setAttribute('aria-checked', String(on));
@@ -507,6 +518,7 @@ export function overviewSection(): HTMLElement {
     card({ title: 'What to watch' },
       field('Screen or window', inTauri() ? null : 'Preview mode lists sample targets.', targetSelect(), { stack: true }),
       field('Site', null, siteTiles(), { stack: true }),
+      field('Board', 'Pick yours if it is listed: Fishy already knows its pieces.', select(at<Site>('site'), OTHER_BOARDS, { label: 'Other board' }), { hidden: () => !isOther(getSettings().site) }),
       gameModeField()),
     calibrateCard(),
     customBoardCard(),

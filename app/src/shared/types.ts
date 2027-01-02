@@ -99,7 +99,7 @@ export interface CaptureTarget {
 export type ArrowStyle = 'classic' | 'slim' | 'dotted' | 'pill';
 export type Corner = 'tl' | 'tr' | 'bl' | 'br';
 export type PeekMode = 'off' | 'hold' | 'toggle';
-export type Site = 'chessCom' | 'lichess' | 'roChess' | 'duolingo' | 'generic';
+export type Site = 'chessCom' | 'lichess' | 'roChess' | 'duolingo' | 'levy' | 'topHat' | 'generic';
 
 export interface ClassStyle { enabled: boolean; label: string; color: string; icon: string; }
 export interface TagStyle { enabled: boolean; label: string; color: string; icon: string; }

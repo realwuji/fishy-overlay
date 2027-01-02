@@ -115,13 +115,17 @@ impl LabelSet {
     }
 }
 
-/// Label masks bundled for a site's default look (chess.com and RoChess).
+/// Label masks bundled for a site's default look (chess.com, RoChess, the Levy and the top hat board).
 fn builtin_labels(site: Site) -> Option<&'static LabelSet> {
     static CHESSCOM: OnceLock<Option<LabelSet>> = OnceLock::new();
     static ROCHESS: OnceLock<Option<LabelSet>> = OnceLock::new();
+    static TOP_HAT: OnceLock<Option<LabelSet>> = OnceLock::new();
+    static LEVY: OnceLock<Option<LabelSet>> = OnceLock::new();
     let (cell, json) = match site {
         Site::ChessCom => (&CHESSCOM, include_str!("builtin/chesscom.json")),
         Site::RoChess => (&ROCHESS, include_str!("builtin/rochess.json")),
+        Site::TopHat => (&TOP_HAT, include_str!("builtin/tophat.json")),
+        Site::Levy => (&LEVY, include_str!("builtin/levy.json")),
         Site::Lichess | Site::Duolingo | Site::Generic => return None,
     };
     cell.get_or_init(|| {
@@ -203,7 +207,7 @@ pub(crate) fn ink_of(cells: &[Rgb], bg: Rgb, label: Rgb) -> Option<Ink> {
         if mag <= 9.0 {
             alpha.push(0.0);
             known.push(true);
-        } else if resid <= 11.0 + 0.12 * mag && (-0.12..=1.2).contains(&t) {
+        } else if resid <= 11.0 + 0.12 * mag && (-0.12..=1.35).contains(&t) {
             alpha.push(t.clamp(0.0, 1.0));
             known.push(true);
         } else {

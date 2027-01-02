@@ -247,7 +247,7 @@ fn builtin_templates_are_small_and_only_for_chesscom_and_lichess() {
 
 #[test]
 fn every_bundled_set_parses_and_the_default_comes_first() {
-    for site in [Site::ChessCom, Site::Lichess, Site::RoChess, Site::Duolingo] {
+    for site in [Site::ChessCom, Site::Lichess, Site::RoChess, Site::Duolingo, Site::Levy, Site::TopHat] {
         let sets = Templates::builtin_sets(site);
         assert_eq!(sets.first().map(|s| s.0), Some("default"), "{site:?}");
         let mut names: Vec<&str> = sets.iter().map(|s| s.0).collect();
@@ -513,4 +513,108 @@ fn trap_door_board_is_found_after_the_drop() {
         assert!(fen.as_deref().is_some_and(|x| x.starts_with(want)), "{name}: {fen:?}");
         assert!(GameVariant::TrapDoor.dropped(&GameVariant::TrapDoor.parse(&fen.unwrap()).unwrap()));
     }
+}
+
+/// Move a pixel from a square of colour `a` to one of colour `b`: the square itself changes, edge
+/// pixels (a mix of the square and a near-black outline) are mixed anew, the piece stays.
+fn onto(p: [f32; 3], a: [f32; 3], b: [f32; 3], white: bool) -> [f32; 3] {
+    const INK: f32 = 30.0;
+    let v: [f32; 3] = std::array::from_fn(|c| p[c] - a[c]);
+    let d = a.map(|x| INK - x);
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let t = dot(v, d) / dot(d, d);
+    let off = (0..3).map(|c| (v[c] - t * d[c]).abs()).fold(0.0, f32::max);
+    let flat = v.iter().all(|c| c.abs() < 5.0);
+    if flat || (off < 9.0 && (0.02..0.9).contains(&t) && (!white || p[0] < 240.0)) {
+        std::array::from_fn(|c| b[c] + t.max(0.0) * (INK - b[c]))
+    } else {
+        p
+    }
+}
+
+/// A board of its own piece set, learned from a start position. It must also read at other sizes,
+/// win the ranking under chess.com, and read every man on both square colours, highlighted, and
+/// from Black's side.
+fn check_special_board(site: Site, file: &str, set: Option<&str>, sizes: &[f32]) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/local").join(file);
+    let Ok(img) = image::open(&path) else {
+        eprintln!("SKIP: {} is absent", path.display());
+        return;
+    };
+    let full = frame_of(&img.to_rgba8());
+    let start = crate::test_support::placement_from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
+    let t = Templates::builtin(site).unwrap();
+    let rec = Recognizer::new(&t).unwrap();
+    for &k in sizes {
+        let f = shrunk(&full, k);
+        let rect = detect_board(&f, site).unwrap_or_else(|| panic!("x{k}: no board"));
+        let mut pipe = BoardPipeline::new(OrientationMode::Auto);
+        let mut last = None;
+        for i in 0..6 {
+            last = pipe.process(&rec, &f, &rect, site, i == 0).tracked.fen;
+        }
+        assert!(last.as_deref().is_some_and(|x| x.starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w")), "x{k}: {last:?}");
+        let Some(set) = set else { continue };
+        let ranked = rank_builtin_sets(Site::ChessCom, &f, &rect);
+        assert_eq!(ranked[0].0, set);
+        // More than the margin a session asks for before it switches sets.
+        assert!(ranked[0].1 > ranked[1].1 + 0.06, "x{k}: {:?}", &ranked[..2]);
+    }
+
+    let rect = detect_board(&full, site).unwrap();
+    let s = rect.size / 8.0;
+    let (w, n) = (full.width as usize, s as usize - 4);
+    let corner = |i: usize| ((rect.x + (i % 8) as f32 * s) as usize + 2, (rect.y + (i / 8) as f32 * s) as usize + 2);
+    let bg = |i: usize| {
+        let (x, y) = corner(if (i / 8 + i % 8) % 2 == 0 { 18 } else { 19 });
+        let j = ((y + n / 2) * w + x + n / 2) * 4;
+        [full.rgba[j], full.rgba[j + 1], full.rgba[j + 2]].map(f32::from)
+    };
+    let put = |g: &mut Frame, from: usize, to: usize, a, b, white| {
+        let ((fx, fy), (tx, ty)) = (corner(from), corner(to));
+        let src = g.rgba.clone();
+        for y in 0..n {
+            for x in 0..n {
+                let (i, j) = (((fy + y) * w + fx + x) * 4, ((ty + y) * w + tx + x) * 4);
+                let q = onto([src[i], src[i + 1], src[i + 2]].map(f32::from), a, b, white);
+                g.rgba[j..j + 3].copy_from_slice(&q.map(|v| v as u8));
+            }
+        }
+    };
+    let (mut f, mut want) = (full.clone(), start);
+    for (k, from) in [1, 2, 3, 4, 5, 7, 12, 62, 61, 59, 60, 57, 56, 52].into_iter().enumerate() {
+        for to in [16 + k, 33 + k] {
+            put(&mut f, from, to, bg(from), bg(to), start[from].is_ascii_uppercase());
+            want[to] = start[from];
+        }
+    }
+    for k in [1.0, 0.6] {
+        let g = shrunk(&f, k);
+        let r = read_board(&g, &detect_board(&g, site).unwrap(), &t, Orientation::White);
+        assert_eq!(text(&r.placement), text(&want), "x{k}");
+    }
+    // Yellow last-move highlights under men of both colours.
+    let mut g = f.clone();
+    for sq in [25, 26, 33, 36, 42, 43, 52, 53] {
+        let new = if (sq / 8 + sq % 8) % 2 == 0 { [245.0, 246.0, 130.0] } else { [185.0, 202.0, 67.0] };
+        put(&mut g, sq, sq, bg(sq), new, want[sq].is_ascii_uppercase());
+    }
+    let r = read_board(&g, &rect, &t, Orientation::White);
+    assert_eq!(text(&r.placement), text(&want), "highlighted");
+    // The same pieces seen from Black's side.
+    let r = read_board(&f, &rect, &t, Orientation::Black);
+    let turned: Placement = std::array::from_fn(|i| want[63 - i]);
+    assert_eq!(text(&r.placement), text(&turned));
+}
+
+/// Coach Levy's pieces: the white ones are almost the colour of the light squares.
+#[test]
+fn levy_board_is_read() {
+    check_special_board(Site::Levy, "levy-start.png", Some("levy"), &[1.0, 0.9, 0.75, 0.66, 0.58, 0.5, 0.46, 1.3, 1.6]);
+}
+
+/// A gradient on every square, and a black king in a top hat.
+#[test]
+fn top_hat_board_is_read() {
+    check_special_board(Site::TopHat, "tophat-start.png", None, &[1.0, 0.75, 0.58, 0.46, 0.4, 1.3]);
 }

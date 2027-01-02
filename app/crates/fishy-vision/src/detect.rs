@@ -45,6 +45,10 @@ pub enum Site {
     RoChess,
     /// Duolingo's chess (a dark board, flat pieces).
     Duolingo,
+    /// chess.com's Coach Levy games: the green board with Levy's own flat pieces.
+    Levy,
+    /// A brown board with a soft gradient and Lichess's pieces, where a king may wear a top hat.
+    TopHat,
     Generic,
 }
 
@@ -143,8 +147,8 @@ const DUOLINGO_PRIORS: &[Prior] = &[
 
 fn priors_for(site: Site) -> Vec<&'static Prior> {
     match site {
-        Site::ChessCom | Site::RoChess => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
-        Site::Lichess => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).collect(),
+        Site::ChessCom | Site::RoChess | Site::Levy => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
+        Site::Lichess | Site::TopHat => LICHESS_PRIORS.iter().chain(CHESSCOM_PRIORS).collect(),
         Site::Duolingo => DUOLINGO_PRIORS.iter().collect(),
         Site::Generic => CHESSCOM_PRIORS.iter().chain(LICHESS_PRIORS).collect(),
     }

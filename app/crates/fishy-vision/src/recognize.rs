@@ -106,13 +106,15 @@ struct Bundled {
 /// The bundled sets of `site`, parsed on first use and kept: chess.com has some forty of them
 /// and they are ranked against each other while a session looks for the right one.
 fn bundled(site: Site) -> &'static [Bundled] {
-    static CACHE: [std::sync::OnceLock<Vec<Bundled>>; 5] = [const { std::sync::OnceLock::new() }; 5];
+    static CACHE: [std::sync::OnceLock<Vec<Bundled>>; 7] = [const { std::sync::OnceLock::new() }; 7];
     let slot = match site {
         Site::ChessCom => 0,
         Site::Lichess => 1,
         Site::RoChess => 2,
         Site::Duolingo => 3,
         Site::Generic => 4,
+        Site::Levy => 5,
+        Site::TopHat => 6,
     };
     CACHE[slot].get_or_init(|| {
         let raw: &[(&'static str, &'static str)] = match site {
@@ -123,6 +125,7 @@ fn bundled(site: Site) -> &'static [Bundled] {
             Site::ChessCom => &[
                 ("default", include_str!("builtin/chesscom.json")),
                 ("heroes", include_str!("builtin/chesscom-heroes.json")),
+                ("levy", include_str!("builtin/levy.json")),
                 ("trap door", include_str!("builtin/chesscom-trapdoor.json")),
                 ("3d chesskid", include_str!("builtin/chesscom/3d_chesskid.json")),
                 ("3d plastic", include_str!("builtin/chesscom/3d_plastic.json")),
@@ -166,6 +169,10 @@ fn bundled(site: Site) -> &'static [Bundled] {
             ],
             Site::RoChess => &[("default", include_str!("builtin/rochess.json"))],
             Site::Lichess => &[("default", include_str!("builtin/lichess.json"))],
+            // Lichess's pieces (they read a king with or without a hat) with this board's labels.
+            Site::TopHat => &[("default", include_str!("builtin/tophat.json"))],
+            // Coach Levy's pieces, learned from a start position.
+            Site::Levy => &[("default", include_str!("builtin/levy.json"))],
             // Duolingo's chess pieces, learned from its start position.
             Site::Duolingo => &[("default", include_str!("builtin/duolingo.json"))],
             Site::Generic => &[],
@@ -230,6 +237,9 @@ const BG_GATE: f32 = 26.0;
 /// Widest background gate a textured square can get, see [`bg_gate`].
 const BG_GATE_MAX: f32 = 60.0;
 const PAL_GATE: f32 = 30.0;
+/// Background gate for sets whose white pieces are almost the colour of the light squares (the
+/// Levy board: 20 apart). Only such sets carry it, see [`Stored::gate`].
+const TIGHT_GATE: f32 = 10.0;
 /// Maximum distance of an edge pixel from the line between the background and a piece colour.
 const BLEND_GATE: f32 = 13.0;
 
@@ -250,6 +260,9 @@ struct Stored {
     /// exactly the shades that cannot be told from the square they stand on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shades: Option<Vec<String>>,
+    /// Background gate of a flat square, when the usual one would swallow a piece colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gate: Option<f32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -375,9 +388,9 @@ pub(crate) fn background(patch: &[Rgb]) -> Rgb {
     [median(&mut ch[0]), median(&mut ch[1]), median(&mut ch[2])]
 }
 
-/// Background gate of one square: [`BG_GATE`] on a flat square, wider on a textured one (stone,
+/// Background gate of one square: `flat` (usually [`BG_GATE`]) on a flat square, wider on a textured one (stone,
 /// marble, wood grain, glitter), where the ring itself strays from its median colour.
-pub(crate) fn bg_gate(patch: &[Rgb], bg: Rgb) -> f32 {
+pub(crate) fn bg_gate(patch: &[Rgb], bg: Rgb, flat: f32) -> f32 {
     let mut d: Vec<f32> = Vec::with_capacity(240);
     for j in 0..N {
         for i in 0..N {
@@ -392,7 +405,9 @@ pub(crate) fn bg_gate(patch: &[Rgb], bg: Rgb) -> f32 {
     // piece widen the gate until a white piece on a light square counts as background.
     let k = d.len() * 3 / 5;
     let (_, q, _) = d.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
-    (q.sqrt() * 2.5).clamp(BG_GATE, BG_GATE_MAX)
+    // A set with a tight gate has flat squares, and piece colours just outside the gate.
+    let max = if flat < BG_GATE { 1.5 * flat } else { BG_GATE_MAX };
+    (q.sqrt() * 2.5).clamp(flat, max)
 }
 
 /// Is `p` the background or a translucent-black darkening of it (dots, rings)?
@@ -406,7 +421,9 @@ fn bg_like(p: Rgb, bg: Rgb, gate2: f32) -> bool {
         return false;
     }
     let lam = (p[0] * bg[0] + p[1] * bg[1] + p[2] * bg[2]) / bb;
-    if !(0.72..=1.03).contains(&lam) {
+    // With a tight gate a piece colour may be close to a slightly lighter or darker square.
+    let top = if gate2 < BG_GATE * BG_GATE { 0.96 } else { 1.03 };
+    if !(0.72..=top).contains(&lam) {
         return false;
     }
     d2(p, [bg[0] * lam, bg[1] * lam, bg[2] * lam]) <= 12.0 * 12.0
@@ -415,6 +432,8 @@ fn bg_like(p: Rgb, bg: Rgb, gate2: f32) -> bool {
 #[derive(Clone)]
 struct Palette {
     colours: Vec<(Rgb, bool)>,
+    /// Background gate on flat squares.
+    gate: f32,
 }
 
 impl Palette {
@@ -730,6 +749,7 @@ impl Recognizer {
                 .iter()
                 .map(|(c, l)| ([c[0] as f32, c[1] as f32, c[2] as f32], *l))
                 .collect(),
+            gate: st.gate.unwrap_or(BG_GATE).clamp(4.0, BG_GATE),
         };
         let mut pieces = Vec::new();
         for (k, h) in st.pieces.iter().enumerate() {
@@ -917,7 +937,7 @@ impl Recognizer {
     /// Classify one resampled square. Returns (char, confidence).
     fn classify_square(&self, patch: &[Rgb], cls: &mut Vec<u8>) -> (char, f32) {
         let bg = background(patch);
-        let gate = bg_gate(patch, bg);
+        let gate = bg_gate(patch, bg, self.palette.gate);
         classify_patch(patch, bg, gate, &self.palette, cls);
         let hidden = Hidden {
             main: self.main.map(|m| m.is_some_and(|c| bg_like(c, bg, gate * gate))),
@@ -994,7 +1014,7 @@ impl Recognizer {
         if best < 0.45 {
             // A textured square (stone veins, glitter, wood grain) leaves scattered cells that
             // look like piece colours. Few such cells that resemble no piece are the texture.
-            if gate > BG_GATE + 1.0 && pf < 0.12 {
+            if gate > self.palette.gate + 1.0 && pf < 0.12 {
                 return ('.', 0.5);
             }
             return match self.fallback(cls) {
@@ -1028,7 +1048,7 @@ impl Recognizer {
         let mut patch = Vec::with_capacity(N * N);
         extract_square(frame, rect, r, c, &mut patch);
         let bg = background(&patch);
-        let gate = bg_gate(&patch, bg);
+        let gate = bg_gate(&patch, bg, self.palette.gate);
         let mut cls = Vec::new();
         classify_patch(&patch, bg, gate, &self.palette, &mut cls);
         let hidden = Hidden {
@@ -1236,7 +1256,23 @@ fn learn_core(
     min_squares: usize,
     what: &str,
 ) -> Result<(Templates, Orientation), VisionError> {
+    learn_with_gate(frame, rect, truth, orientation, min_squares, what, false).or_else(|e| {
+        // Pieces close to the colour of their squares: look again with a finer eye.
+        learn_with_gate(frame, rect, truth, orientation, min_squares, what, true).map_err(|_| e)
+    })
+}
+
+fn learn_with_gate(
+    frame: &Frame,
+    rect: &BoardRect,
+    truth: &Placement,
+    orientation: Option<Orientation>,
+    min_squares: usize,
+    what: &str,
+    tight: bool,
+) -> Result<(Templates, Orientation), VisionError> {
     let fail = |m: &str| VisionError::Other(format!("{what} not recognised: {m}"));
+    let fg_gate = if tight { 1.4 * TIGHT_GATE } else { 40.0 };
     if rect.size < 64.0 || frame.rgba.len() < (frame.width * frame.height * 4) as usize {
         return Err(fail("board too small"));
     }
@@ -1268,7 +1304,7 @@ fn learn_core(
         let mut n = 0;
         for j in W0..W1 {
             for i in W0..W1 {
-                if !bg_like(p[j * N + i], bgs[sq], 40.0 * 40.0) {
+                if !bg_like(p[j * N + i], bgs[sq], fg_gate * fg_gate) {
                     n += 1;
                 }
             }
@@ -1302,7 +1338,7 @@ fn learn_core(
         for j in 1..N - 1 {
             for i in 1..N - 1 {
                 let p = patches[sq][j * N + i];
-                if !bg_like(p, bgs[sq], 40.0 * 40.0) {
+                if !bg_like(p, bgs[sq], fg_gate * fg_gate) {
                     samples.push((p, sq as u8));
                 }
             }
@@ -1314,6 +1350,7 @@ fn learn_core(
     }
     let palette = Palette {
         colours: luma_classes(&pal),
+        gate: if tight { TIGHT_GATE } else { BG_GATE },
     };
     if !palette.colours.iter().any(|c| c.1) || !palette.colours.iter().any(|c| !c.1) {
         return Err(fail("piece colours are not distinguishable"));
@@ -1333,7 +1370,7 @@ fn learn_core(
         let Some(k) = PIECES.iter().position(|&p| p == ch) else {
             continue;
         };
-        classify_patch(&patches[sq], bgs[sq], bg_gate(&patches[sq], bgs[sq]), &palette, &mut cls);
+        classify_patch(&patches[sq], bgs[sq], bg_gate(&patches[sq], bgs[sq], palette.gate), &palette, &mut cls);
         let a = &mut acc[k];
         for (cell, &cl) in cls.iter().enumerate() {
             if cl != UNKNOWN {
@@ -1398,6 +1435,7 @@ fn learn_core(
                 .map(|c| [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8]),
         ),
         shades: Some(shades),
+        gate: tight.then_some(TIGHT_GATE),
     };
     let templates = Templates {
         data: serde_json::to_value(&stored).map_err(|e| VisionError::Other(e.to_string()))?,
@@ -1625,6 +1663,7 @@ pub fn merge_templates(
     for k in 0..n.pieces.len().min(12) {
         if kb[k] && !kn[k] {
             n.pieces[k] = b.pieces[k].clone();
+            n.gate = n.gate.or(b.gate);
             changed = true;
         }
     }
