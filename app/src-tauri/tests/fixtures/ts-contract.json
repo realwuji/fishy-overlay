@@ -3,8 +3,7 @@
     "version": 1,
     "acceptedFairPlay": false,
     "site": "chessCom",
-    "crazyhouse": false,
-    "fourPlayer": false,
+    "gameMode": "normal",
     "customBoard": {
       "enabled": false,
       "x": 0.25,

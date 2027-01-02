@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::overlay::Overlay;
 use crate::progress::{self, PhaseInputs, PositionPacer, Progress};
-use crate::settings::{EngineSettings, Settings, SettingsStore};
+use crate::settings::{EngineSettings, GameMode, Settings, SettingsStore};
 use crate::templates::{self, Source};
 use crate::util::{guard, guard_result};
 use fishy_engine::{
@@ -33,7 +33,7 @@ use fishy_engine::{
 use fishy_vision::{
     BoardPipeline, GameVariant, BoardRect, CaptureTarget, Frame, Orientation, OrientationMode,
     OrientationSource, Reading, Recognizer, Templates, TrackState, VisionError, detect_board,
-    detect_orientation, grab, has_permission, learn_from_start, list_targets, verify_board,
+    detect_orientation, grab, has_permission, learn_from_start, list_targets, verify_board, verify_inner_board,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -102,12 +102,40 @@ fn frame_interval(fps: u32) -> Duration {
 
 /// The engine options to use: with `auto`, threads and hash come from the machine (measured
 /// policy in `fishy_engine::recommended_config`); everything else stays under user control.
-/// Crazyhouse is only available on chess.com.
+/// The rules of the game on the board. Modes a site does not offer are ignored there. (A
+/// custom board is followed as normal chess.)
 fn variant_of(cfg: &Settings) -> GameVariant {
-    if cfg.crazyhouse && cfg.site == fishy_vision::Site::ChessCom {
-        GameVariant::Crazyhouse
-    } else {
-        GameVariant::Chess
+    use fishy_vision::Site;
+    if cfg.custom_board.enabled {
+        return GameVariant::Chess;
+    }
+    match (cfg.game_mode, cfg.site) {
+        (GameMode::Crazyhouse, Site::ChessCom) => GameVariant::Crazyhouse,
+        (GameMode::Bughouse, Site::ChessCom) => GameVariant::Bughouse,
+        (GameMode::TrapDoor, Site::ChessCom) => GameVariant::TrapDoor,
+        (GameMode::Atomic, Site::ChessCom | Site::Lichess) => GameVariant::Atomic,
+        (GameMode::Giveaway, Site::ChessCom | Site::Lichess) => GameVariant::Giveaway,
+        (GameMode::Horde, Site::ChessCom | Site::Lichess) => GameVariant::Horde,
+        (GameMode::KingOfTheHill, Site::ChessCom | Site::Lichess) => GameVariant::KingOfTheHill,
+        (GameMode::ThreeCheck, Site::ChessCom | Site::Lichess) => GameVariant::ThreeCheck,
+        _ => GameVariant::Chess,
+    }
+}
+
+fn four_player(cfg: &Settings) -> bool {
+    cfg.game_mode == GameMode::FourPlayer && cfg.site == fishy_vision::Site::ChessCom
+}
+
+/// Does Fairy-Stockfish analyse this (plain) FEN? It plays every fun mode, except that Trap Door
+/// only becomes a board it knows once the ring is gone; before that Stockfish (early on) and the
+/// built-in search (near the drop) do.
+fn fairy_plays(rules: GameVariant, fen: &str) -> bool {
+    match rules {
+        GameVariant::Chess => false,
+        GameVariant::TrapDoor => rules
+            .parse(fen)
+            .is_ok_and(|p| rules.dropped(&p) && !rules.pawn_on_new_last_rank(&p)),
+        _ => true,
     }
 }
 
@@ -931,7 +959,7 @@ impl Worker {
     /// `force_detect` bypasses the cache and the retry back-off.
     fn process_frame(&mut self, frame: &Frame, force_detect: bool) -> BoardState {
         let site = self.cfg.site;
-        if self.cfg.four_player && site == fishy_vision::Site::ChessCom {
+        if four_player(&self.cfg) {
             return self.process_frame_four_player(frame, force_detect);
         }
         if self.fourp_active {
@@ -948,6 +976,8 @@ impl Worker {
         }
         if let Some(r) = self.rect
             && !verify_board(frame, &r, site)
+            // Trap Door: with the outer ring gone only the middle still looks like a board.
+            && !(variant_of(&self.cfg) == GameVariant::TrapDoor && verify_inner_board(frame, &r))
         {
             self.rect = None;
         }
@@ -1217,8 +1247,8 @@ impl Worker {
 
     // ---- engine ----------------------------------------------------------
 
-    /// Fairy-Stockfish for Crazyhouse, started on first use. `None` (and a note to the log) when it
-    /// is not installed or will not start: the built-in search then covers Crazyhouse.
+    /// Fairy-Stockfish for the current fun mode, started on first use. `None` (and a note to the
+    /// log) when it is not installed or will not start: the built-in search then covers the mode.
     fn fairy_engine(&mut self) -> Option<&Engine> {
         if self.fairy.is_none() && !self.fairy_failed {
             self.fairy_failed = true;
@@ -1227,8 +1257,24 @@ impl Worker {
                 // Two engines must not each take the whole hash.
                 cfg.hash_mb = cfg.hash_mb.min(1024);
                 let net = net.map(|p| p.display().to_string());
-                let mut options = vec![("UCI_Variant", "crazyhouse")];
-                if let Some(n) = net.as_deref() {
+                let rules = variant_of(&self.cfg);
+                let mut options = Vec::new();
+                // Trap Door's small board is not built in: it is described in a file.
+                let ini = std::env::temp_dir().join("fishy-trapdoor.ini");
+                let ini_path = ini.display().to_string();
+                if rules == GameVariant::TrapDoor {
+                    if let Err(e) = std::fs::write(&ini, fishy_engine::rules::trap_door_ini()) {
+                        eprintln!("fishy: cannot describe the Trap Door board ({e}); using the built-in search");
+                        return None;
+                    }
+                    options.push(("VariantPath", ini_path.as_str()));
+                }
+                options.push(("UCI_Variant", rules.name()));
+                // The bundled network only knows Crazyhouse; the other modes use the engine's own
+                // evaluation.
+                if rules == GameVariant::Crazyhouse
+                    && let Some(n) = net.as_deref()
+                {
                     options.push(("EvalFile", n));
                 }
                 let em = Arc::clone(&self.emitter);
@@ -1248,9 +1294,10 @@ impl Worker {
     }
 
     fn start_analysis(&mut self, fen: String) {
-        // Crazyhouse positions (a pocket in the FEN) go to Fairy-Stockfish.
-        let crazy = fen.contains('[');
-        if crazy {
+        // The engines get the FEN tagged with its rules; everything else works with the plain one.
+        let rules = variant_of(&self.cfg);
+        let tagged = rules.tag(&fen);
+        if fairy_plays(rules, &fen) {
             if self.fairy_engine().is_some() {
                 let new_game = progress::needs_new_game(
                     self.analysed_fen.as_deref(),
@@ -1261,9 +1308,9 @@ impl Worker {
                     let _ = guard_result(|| f.new_game().map_err(|e| e.to_string()));
                 }
                 self.analysed_fen = Some(fen.clone());
-                self.emitter.expect(&fen);
+                self.emitter.expect(&tagged);
                 let r = match self.fairy.as_ref() {
-                    Some(e) => guard(|| e.analyze(&fen)),
+                    Some(e) => guard(|| e.analyze(&tagged)),
                     None => return,
                 };
                 match r {
@@ -1296,9 +1343,9 @@ impl Worker {
             let _ = guard_result(|| e.new_game().map_err(|e| e.to_string()));
         }
         self.analysed_fen = Some(fen.clone());
-        self.emitter.expect(&fen);
+        self.emitter.expect(&tagged);
         let result = match self.engine.as_ref() {
-            Some(e) => match guard(|| e.analyze(&fen)) {
+            Some(e) => match guard(|| e.analyze(&tagged)) {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(err)) => Err((err.to_string(), !matches!(err, EngineError::InvalidFen(_)))),
                 Err(panic) => Err((panic, true)),
@@ -1319,7 +1366,7 @@ impl Worker {
                 self.recover_engine(&e);
                 if !self.fatal
                     && let Some(engine) = self.engine.as_ref()
-                    && guard_result(|| engine.analyze(&fen).map_err(|e| e.to_string())).is_ok()
+                    && guard_result(|| engine.analyze(&tagged).map_err(|e| e.to_string())).is_ok()
                 {
                     self.last_fen = Some(fen);
                 }
@@ -1393,14 +1440,12 @@ impl Worker {
         if new.custom_board != old.custom_board {
             self.leave_custom();
         }
-        if new.four_player != old.four_player || new.site != old.site {
+        if four_player(&new) != four_player(&old) || new.site != old.site {
             self.leave_four_player();
         }
         if new.site != old.site || variant_of(&new) != variant_of(&old) {
-            // Leaving Crazyhouse frees the second engine.
-            if variant_of(&new) != GameVariant::Crazyhouse
-                && let Some(f) = self.fairy.take()
-            {
+            // The second engine is set up for one mode: the next one starts its own.
+            if let Some(f) = self.fairy.take() {
                 let _ = guard(|| f.quit());
             }
             self.fairy_failed = false;
@@ -1934,5 +1979,27 @@ mod tests {
         s.engine.hash_mb = 64;
         let c = engine_config(&s.engine, &hw);
         assert_eq!((c.threads, c.hash_mb), (3, 64));
+    }
+
+    #[test]
+    fn game_modes_follow_the_site_and_reach_the_right_engine() {
+        use fishy_vision::Site;
+        let mut c = Settings { game_mode: GameMode::Atomic, ..Settings::default() };
+        assert_eq!(variant_of(&c), GameVariant::Atomic);
+        c.site = Site::Lichess;
+        assert_eq!(variant_of(&c), GameVariant::Atomic);
+        c.game_mode = GameMode::TrapDoor;
+        assert_eq!(variant_of(&c), GameVariant::Chess, "Lichess has no Trap Door");
+        c.site = Site::ChessCom;
+        assert_eq!(variant_of(&c), GameVariant::TrapDoor);
+        c.custom_board.enabled = true;
+        assert_eq!(variant_of(&c), GameVariant::Chess);
+
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert!(!fairy_plays(GameVariant::Chess, start));
+        assert!(fairy_plays(GameVariant::Atomic, start));
+        assert!(!fairy_plays(GameVariant::TrapDoor, start));
+        assert!(fairy_plays(GameVariant::TrapDoor, "8/2pqkp2/8/8/8/8/2PQKP2/8 w - - 0 13"));
+        assert!(!fairy_plays(GameVariant::TrapDoor, "8/2Pqkp2/8/8/8/8/3QKP2/8 w - - 0 13"));
     }
 }

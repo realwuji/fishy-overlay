@@ -147,6 +147,39 @@ pub struct PeekSettings {
     pub extra: Map<String, Value>,
 }
 
+/// Mirror of `GameMode` in `src/shared/types.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GameMode {
+    #[default]
+    Normal,
+    Crazyhouse,
+    Bughouse,
+    Atomic,
+    Giveaway,
+    Horde,
+    KingOfTheHill,
+    ThreeCheck,
+    TrapDoor,
+    FourPlayer,
+}
+
+/// An unknown mode (a newer or hand-edited file) means normal chess.
+fn lenient_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GameMode, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+/// Files from before the game-mode menu had one switch per mode.
+fn migrate_game_mode(value: &mut Value) {
+    let Value::Object(map) = value else { return };
+    let on = |v: Option<Value>| v == Some(Value::Bool(true));
+    let (crazy, four) = (on(map.remove("crazyhouse")), on(map.remove("fourPlayer")));
+    if !map.contains_key("gameMode") && (crazy || four) {
+        map.insert("gameMode".into(), json!(if four { "fourPlayer" } else { "crazyhouse" }));
+    }
+}
+
 /// Where the user drew the board, as fractions of the captured picture: `x`, `y` of the top-left
 /// corner and `size` (the side) as a fraction of the picture's width.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,11 +212,9 @@ impl Default for CustomBoardSettings {
 pub struct Settings {
     pub accepted_fair_play: bool,
     pub site: Site,
-    /// Crazyhouse rules (pockets and drops); only used with the chess.com site.
-    #[serde(default)]
-    pub crazyhouse: bool,
-    #[serde(default)]
-    pub four_player: bool,
+    /// Which game is on the board: normal chess or one of the fun modes.
+    #[serde(default, deserialize_with = "lenient_mode")]
+    pub game_mode: GameMode,
     /// Custom board mode: the user marks the board area; moves are followed from the start position.
     #[serde(default)]
     pub custom_board: CustomBoardSettings,
@@ -205,8 +236,7 @@ pub fn default_json() -> Value {
         "version": 1,
         "acceptedFairPlay": false,
         "site": "chessCom",
-        "crazyhouse": false,
-        "fourPlayer": false,
+        "gameMode": "normal",
         "customBoard": { "enabled": false, "x": 0.25, "y": 0.1, "size": 0.5 },
         "arrows": {
             "show": true, "count": 3, "style": "classic", "curveKnightMoves": true,
@@ -375,6 +405,7 @@ impl Settings {
     /// Parse arbitrary JSON into settings: missing fields take defaults, values
     /// of the wrong JSON kind are replaced by defaults, unknown fields are kept.
     pub fn from_value(mut value: Value) -> Result<Settings, String> {
+        migrate_game_mode(&mut value);
         fill_defaults(&mut value, &default_json());
         let mut s: Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
         s.validate();
@@ -798,5 +829,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
         let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(leftovers.len(), 1);
+    }
+
+    #[test]
+    fn old_mode_switches_become_the_game_mode() {
+        let mode = |v: Value| Settings::from_value(v).unwrap().game_mode;
+        assert_eq!(mode(json!({})), GameMode::Normal);
+        assert_eq!(mode(json!({ "crazyhouse": true })), GameMode::Crazyhouse);
+        assert_eq!(mode(json!({ "crazyhouse": true, "fourPlayer": true })), GameMode::FourPlayer);
+        assert_eq!(mode(json!({ "crazyhouse": true, "gameMode": "atomic" })), GameMode::Atomic);
+        assert_eq!(mode(json!({ "gameMode": "fogOfWar" })), GameMode::Normal);
+        let v = Settings::from_value(json!({ "crazyhouse": true })).unwrap().to_value();
+        assert!(v.get("crazyhouse").is_none(), "the old switch is gone");
     }
 }

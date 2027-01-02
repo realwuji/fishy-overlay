@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from '../shared/defaults';
 import {
   MOVE_CLASSES, TACTIC_TAGS,
   type ArrowStyle, type ClassStyle, type Corner, type MoveClass, type Settings, type Site, type TacticTag, type TagStyle,
+  GameMode,
 } from '../shared/types';
 import { clone, clamp } from './dom';
 import { normHex } from './color';
@@ -97,6 +98,8 @@ function sanTag(v: unknown, d: TagStyle): TagStyle {
   return { enabled: bool(r.enabled, d.enabled), label: text(r.label, d.label, 24), color: color(r.color, d.color), icon: text(r.icon, d.icon, 4) };
 }
 
+const GAME_MODES: readonly GameMode[] = ['normal', 'crazyhouse', 'bughouse', 'atomic', 'giveaway', 'horde', 'kingOfTheHill', 'threeCheck', 'trapDoor', 'fourPlayer'];
+
 /** Coerce anything (stored JSON, Rust payload, imported file) into a valid Settings. */
 export function sanitize(raw: unknown): Settings {
   const D = DEFAULT_SETTINGS;
@@ -124,8 +127,8 @@ export function sanitize(raw: unknown): Settings {
     version: 1,
     acceptedFairPlay: bool(r.acceptedFairPlay, D.acceptedFairPlay),
     site: oneOf(r.site, SITES, D.site),
-    crazyhouse: bool(r.crazyhouse, D.crazyhouse),
-    fourPlayer: bool(r.fourPlayer, D.fourPlayer),
+    // Files from before the game-mode menu had one switch per mode.
+    gameMode: oneOf(r.gameMode ?? (r.fourPlayer === true ? 'fourPlayer' : r.crazyhouse === true ? 'crazyhouse' : undefined), GAME_MODES, D.gameMode),
     customBoard: (() => {
       const c = (r.customBoard ?? {}) as Record<string, unknown>;
       return { enabled: bool(c.enabled, D.customBoard.enabled), x: num(c.x, 0, 1, D.customBoard.x), y: num(c.y, 0, 1, D.customBoard.y), size: num(c.size, 0.05, 1, D.customBoard.size) };

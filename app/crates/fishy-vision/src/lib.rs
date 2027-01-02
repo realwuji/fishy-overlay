@@ -16,8 +16,8 @@ pub mod recognize;
 pub mod tracker;
 
 pub use capture::*;
-/// Rules in play (normal chess or Crazyhouse).
-pub use shakmaty::variant::Variant as GameVariant;
+/// Rules in play (normal chess or one of the fun modes).
+pub use fishy_engine::Rules as GameVariant;
 pub use detect::*;
 pub use labels::{detect_orientation, detect_orientation_with, learn_labels};
 pub use orient::*;

@@ -104,14 +104,16 @@ export type Site = 'chessCom' | 'lichess' | 'roChess' | 'duolingo' | 'generic';
 export interface ClassStyle { enabled: boolean; label: string; color: string; icon: string; }
 export interface TagStyle { enabled: boolean; label: string; color: string; icon: string; }
 
+export type GameMode =
+  | 'normal' | 'crazyhouse' | 'bughouse' | 'atomic' | 'giveaway' | 'horde'
+  | 'kingOfTheHill' | 'threeCheck' | 'trapDoor' | 'fourPlayer';
+
 export interface Settings {
   version: 1;
   acceptedFairPlay: boolean;
   site: Site;
-  /** Crazyhouse: captured pieces go to your pocket and can be dropped (chess.com only). */
-  crazyhouse: boolean;
-  /** chess.com four-player chess (14x14 board, free-for-all). chess.com only. */
-  fourPlayer: boolean;
+  /** The game on the board: normal chess or one of the fun modes (modes a site lacks are ignored there). */
+  gameMode: GameMode;
   /** Custom board mode: the board area the user drew (fractions of the captured picture; size is of its width). */
   customBoard: { enabled: boolean; x: number; y: number; size: number };
   arrows: {

@@ -22,9 +22,10 @@
 //!   they should be avoided.
 
 use serde::{Deserialize, Serialize};
-use shakmaty::fen::Fen;
-use shakmaty::variant::{Variant, VariantPosition};
-use shakmaty::{CastlingMode, Position};
+
+use crate::rules::Rules;
+use shakmaty::variant::VariantPosition;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -208,28 +209,12 @@ pub fn parse_info_line(text: &str) -> Option<ParsedInfo> {
 /// Parse and validate a FEN into a position. Tolerates a FEN whose en-passant
 /// square is not actually capturable (trackers often emit those) and positions
 /// with unusual material, but rejects anything that is not a playable position.
-pub(crate) fn parse_position(fen: &str) -> Result<VariantPosition, EngineError> {
-    let parsed: Fen = fen
-        .trim()
-        .parse()
-        .map_err(|e| EngineError::InvalidFen(format!("{fen}: {e}")))?;
-    let reject = |e: &dyn std::fmt::Display| EngineError::InvalidFen(format!("{fen}: {e}"));
-    // A pocket ("[Qn]") only exists in Crazyhouse.
-    let variant = if fen.contains('[') { Variant::Crazyhouse } else { Variant::Chess };
-    match VariantPosition::from_setup(variant, parsed.into_setup(), CastlingMode::Standard) {
-        Ok(pos) => Ok(pos),
-        Err(e) => {
-            // Trackers often emit an en-passant square nobody can capture on; that is harmless.
-            let e = match e.ignore_invalid_ep_square() {
-                Ok(pos) => return Ok(pos),
-                Err(e) => e,
-            };
-            match e.ignore_too_much_material() {
-                Ok(pos) => Ok(pos),
-                Err(e) => Err(reject(&e)),
-            }
-        }
-    }
+///
+/// The FEN may carry a rules tag (`Rules::tag`); everything else is normal chess.
+pub(crate) fn parse_position(fen: &str) -> Result<(Rules, VariantPosition), EngineError> {
+    let (rules, plain) = Rules::split(fen);
+    let pos = rules.parse(plain).map_err(|e| EngineError::InvalidFen(format!("{fen}: {e}")))?;
+    Ok((rules, pos))
 }
 
 /// Mutable search bookkeeping shared by the command side and the processor.
@@ -721,8 +706,8 @@ impl Engine {
         self.shared.send("isready")?;
         let restart = st.fen.clone().filter(|_| was_active);
         if let Some(fen) = restart {
-            let pos = parse_position(&fen)?;
-            self.begin_search(&mut st, &fen, &pos)?;
+            let (rules, pos) = parse_position(&fen)?;
+            self.begin_search(&mut st, &fen, rules, &pos)?;
         }
         drop(st);
         self.shared.barrier();
@@ -732,7 +717,7 @@ impl Engine {
     /// Stop any running search and start analysing `fen`. Stale output from the
     /// previous search must never be delivered for the new position.
     pub fn analyze(&self, fen: &str) -> Result<(), EngineError> {
-        let pos = parse_position(fen)?;
+        let (rules, pos) = parse_position(fen)?;
         self.ensure_alive()?;
         let mut st = lock(&self.shared.state);
         if st.active {
@@ -740,7 +725,7 @@ impl Engine {
             st.active = false;
             self.shared.send("stop")?;
         }
-        let started = self.begin_search(&mut st, fen, &pos);
+        let started = self.begin_search(&mut st, fen, rules, &pos);
         drop(st);
         // After this returns no update for the previous position can still be in flight.
         self.shared.barrier();
@@ -800,12 +785,12 @@ impl Engine {
     /// Reset search bookkeeping and send `position`/`go`. Caller holds the state lock and has
     /// already stopped/accounted for any previous search. Returns `true` when the position has no
     /// legal moves (nothing was started).
-    fn begin_search(&self, st: &mut State, fen: &str, pos: &VariantPosition) -> Result<bool, EngineError> {
+    fn begin_search(&self, st: &mut State, fen: &str, rules: Rules, pos: &VariantPosition) -> Result<bool, EngineError> {
         st.lines.clear();
         st.pending = false;
         st.fen = Some(fen.to_owned());
         st.fallback_gen += 1;
-        let legal = u32::try_from(pos.legal_moves().len()).unwrap_or(u32::MAX);
+        let legal = u32::try_from(rules.legal_moves(pos).len()).unwrap_or(u32::MAX);
         if legal == 0 {
             st.expected_lines = 0;
             st.active = false;
@@ -818,8 +803,8 @@ impl Engine {
                 .send(&format!("setoption name MultiPV value {multi_pv}"))?;
             st.sent_multi_pv = multi_pv;
         }
-        if !self.shared.variant_engine && crate::fallback::stockfish_rejects(pos) {
-            // Stockfish would answer "Too many pieces"; search with the built-in engine.
+        if !self.shared.variant_engine && crate::fallback::needs_fallback(rules, pos) {
+            // Stockfish does not play these rules, or would answer "Too many pieces".
             st.active = false;
             let generation = st.fallback_gen;
             let depth = st.cfg.depth_limit.unwrap_or(7).clamp(1, 8);
@@ -827,7 +812,7 @@ impl Engine {
             let (shared, pos, fen) = (Arc::clone(&self.shared), pos.clone(), fen.to_owned());
             thread::spawn(move || {
                 let cancelled = || lock(&shared.state).fallback_gen != generation;
-                crate::fallback::search(&pos, multi_pv as usize, depth, budget, &cancelled, |_, lines| {
+                crate::fallback::search(rules, &pos, multi_pv as usize, depth, budget, &cancelled, |_, lines| {
                     shared.deliver(|st| {
                         if st.fallback_gen != generation {
                             return None;
@@ -840,7 +825,7 @@ impl Engine {
             });
             return Ok(false);
         }
-        self.shared.send(&format!("position fen {}", fen.trim()))?;
+        self.shared.send(&format!("position fen {}", Rules::split(fen).1.trim()))?;
         let go = match (st.cfg.depth_limit, st.cfg.move_time_ms) {
             (None, None) => "go infinite".to_owned(),
             (Some(d), None) => format!("go depth {d}"),

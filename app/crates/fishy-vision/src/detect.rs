@@ -1114,6 +1114,41 @@ pub fn verify_board(frame: &Frame, rect: &BoardRect, _site: Site) -> bool {
     board_metrics(frame, rect, true).is_some_and(|m| m.score >= ACCEPT_SCORE)
 }
 
+/// Is the board's middle (the 6 x 6 squares inside the outer ring) still at `rect`? For Trap Door
+/// chess, whose ring drops out of the board: what is left no longer passes [`verify_board`].
+pub fn verify_inner_board(frame: &Frame, rect: &BoardRect) -> bool {
+    let s = rect.size / 8.0;
+    if frame.rgba.len() < (frame.width * frame.height * 4) as usize
+        || rect.size < MIN_BOARD
+        || rect.x < -1.0
+        || rect.y < -1.0
+        || rect.x + rect.size > frame.width as f32 + 1.0
+        || rect.y + rect.size > frame.height as f32 + 1.0
+    {
+        return false;
+    }
+    let mut samples: [Vec<Rgb>; 2] = [Vec::new(), Vec::new()];
+    for r in 1..7usize {
+        for c in 1..7usize {
+            for (dx, dy) in [(0.14, 0.14), (0.86, 0.14), (0.14, 0.86), (0.86, 0.86)] {
+                let (x, y) = (rect.x + (c as f32 + dx) * s, rect.y + (r as f32 + dy) * s);
+                if let Some(p) = patch(frame, x, y, 1) {
+                    samples[(r + c) % 2].push(p);
+                }
+            }
+        }
+    }
+    let (light, dark) = (median_rgb(&samples[0]), median_rgb(&samples[1]));
+    let sep = d2(light, dark).sqrt();
+    if sep < 30.0 || luma(light) <= luma(dark) {
+        return false;
+    }
+    let tol = (0.3 * sep).clamp(14.0, 42.0);
+    let fit = |v: &[Rgb], c: Rgb| v.iter().filter(|p| d2(**p, c) <= tol * tol).count();
+    let (hit, all) = (fit(&samples[0], light) + fit(&samples[1], dark), samples[0].len() + samples[1].len());
+    all >= 100 && hit * 10 >= all * 7
+}
+
 #[doc(hidden)]
 pub fn detect_debug(frame: &Frame, site: Site) -> String {
     let mut out = String::new();

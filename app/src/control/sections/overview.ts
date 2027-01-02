@@ -1,5 +1,5 @@
 import { inTauri } from '../../shared/ipc';
-import type { CaptureTarget, SessionPhase, Site } from '../../shared/types';
+import type { CaptureTarget, GameMode, SessionPhase, Site } from '../../shared/types';
 import { BOARD_THEMES } from '../preview';
 import {
   analysisStore, boardStore, calibrate, calibrateFromPosition, resetPieces, currentPhase, startingStore, targetsLoadingStore, openPermissionSettings, overlayStore, redetect, refreshTargets, requestPermission,
@@ -295,6 +295,41 @@ function calibrateCard(): HTMLElement {
       button('Reset to built-in pieces', () => { void resetPieces(); }, { cls: 'sm ghost', title: 'Forget your saved calibration for this site, for example after a mistyped FEN' })));
 }
 
+/** Fun modes: what each is called, what Fishy does in it, and where it exists. */
+const MODES: { value: GameMode; label: string; note: string; sites: Site[] }[] = [
+  { value: 'normal', label: 'Normal chess', note: 'Also fine for boards with unusual armies, such as seven queens.', sites: [] },
+  { value: 'crazyhouse', label: 'Crazyhouse', note: 'Reads the pockets beside the board, follows drops and suggests them.', sites: ['chessCom'] },
+  { value: 'bughouse', label: 'Bughouse', note: 'Watches your own board and its pockets. Your partner’s board is not analysed, so Fishy cannot tell what you should trade for.', sites: ['chessCom'] },
+  { value: 'atomic', label: 'Atomic', note: 'Captures explode. Fishy clears the blast from its board and looks for king explosions.', sites: ['chessCom', 'lichess'] },
+  { value: 'giveaway', label: 'Giveaway', note: 'Losing everything wins, and captures are compulsory. Good moves here look terrible in normal chess. Called Antichess on Lichess.', sites: ['chessCom', 'lichess'] },
+  { value: 'horde', label: 'Horde', note: 'White’s 36 pawns against a normal army.', sites: ['chessCom', 'lichess'] },
+  { value: 'kingOfTheHill', label: 'King of the Hill', note: 'Bringing the king to the centre also wins.', sites: ['chessCom', 'lichess'] },
+  { value: 'threeCheck', label: 'Three-check', note: 'Checks are counted from the moves, so start the session before the first check.', sites: ['chessCom', 'lichess'] },
+  { value: 'trapDoor', label: 'Trap Door', note: 'The outer squares drop after Black’s 12th move. Start the session at move 1, so that Fishy knows when.', sites: ['chessCom'] },
+  { value: 'fourPlayer', label: '4 Player Chess', note: 'Free-for-all on the 14×14 board. A quick search of its own, so weaker than Stockfish.', sites: ['chessCom'] },
+];
+
+function gameModeField(): HTMLElement {
+  const sel = h('select', {
+    class: 'select', 'data-ctl': '', 'aria-label': 'Game mode',
+    onchange: () => edit((d) => { d.gameMode = sel.value as GameMode; }),
+  });
+  const note = h('p', { class: 'help', style: 'margin-top: 8px' });
+  reg(() => {
+    const { site, gameMode, customBoard } = getSettings();
+    const here = MODES.filter((m) => m.sites.length === 0 || m.sites.includes(site));
+    // A mode this site does not have is ignored by the session, so show what is really used.
+    const cur = here.find((m) => m.value === gameMode) ?? here[0];
+    sel.replaceChildren(...here.map((m) => h('option', { value: m.value }, m.label)));
+    sel.value = cur.value;
+    note.textContent = customBoard.enabled && cur.value !== 'normal' && cur.value !== 'fourPlayer'
+      ? 'Custom board mode follows normal chess only. Turn it off to use this mode.' : cur.note;
+  });
+  return field('Game mode', 'Pick the mode you are playing: the rules decide which moves Fishy follows and suggests.',
+    h('div', null, h('div', { class: 'select-wrap' }, sel, icon('next', 14, 'select-caret')), note),
+    { stack: true, hidden: () => !MODES.some((m) => m.sites.includes(getSettings().site)) });
+}
+
 function customBoardCard(): HTMLElement {
   const status = h('p', { class: 'help' });
   const render = () => {
@@ -425,8 +460,7 @@ export function overviewSection(): HTMLElement {
     card({ title: 'What to watch' },
       field('Capture target', inTauri() ? 'Choose the screen or the browser window that shows your board.' : 'Choose the screen or browser window that shows your board. (Preview mode lists sample targets.)', targetSelect(), { stack: true }),
       field('Site preset', 'Pick where you play. Fishy already knows these boards and pieces; Other works on any board after one calibration.', siteTiles(), { stack: true }),
-      field('Crazyhouse', 'Captured pieces go to your pocket and can be dropped on any empty square. Fishy reads the pockets beside the board, follows drops, and suggests them. Turn it off for normal games. chess.com only.', toggle(at<boolean>('crazyhouse'), { label: 'Crazyhouse' }), { hidden: () => getSettings().site !== 'chessCom' }),
-      field('Four-player chess', 'chess.com four-player free-for-all on the 14x14 board. Fishy reads all four armies, follows every move and suggests your best move (a quick search, so weaker than Stockfish). Turn it off for normal games. chess.com only.', toggle(at<boolean>('fourPlayer'), { label: 'Four-player' }), { hidden: () => getSettings().site !== 'chessCom' })),
+      gameModeField()),
     customBoardCard(),
     calibrateCard(),
     permissionCard(),

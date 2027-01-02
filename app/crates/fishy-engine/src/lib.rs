@@ -8,8 +8,10 @@ pub mod analysis;
 pub mod fallback;
 pub mod fourp;
 pub mod hardware;
+pub mod rules;
 pub mod uci;
 
 pub use analysis::*;
 pub use hardware::*;
+pub use rules::Rules;
 pub use uci::*;

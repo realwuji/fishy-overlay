@@ -1043,7 +1043,7 @@ mod crazyhouse {
     #[test]
     fn captures_fill_the_pocket_and_drops_are_followed() {
         let mut pos = VariantPosition::new(Variant::Crazyhouse);
-        let mut t = PositionTracker::with_variant(Variant::Crazyhouse);
+        let mut t = PositionTracker::with_variant(fishy_engine::Rules::Crazyhouse);
         t.lock_orientation(true);
         assert_eq!(feed(&mut t, &reading_of_variant(&pos), 3).state, TrackState::Tracking);
         for m in ["e2e4", "d7d5", "e4d5", "g8f6", "P@e5", "f6d5"] {
@@ -1064,7 +1064,7 @@ mod crazyhouse {
             play(&mut pos, m);
         }
         let r = reading_of_variant(&pos);
-        let mut t = PositionTracker::with_variant(Variant::Crazyhouse);
+        let mut t = PositionTracker::with_variant(fishy_engine::Rules::Crazyhouse);
         t.lock_orientation(true);
         let out = feed(&mut t, &r, 30);
         assert_ne!(out.state, TrackState::Tracking, "an empty guess would make every drop illegal");
@@ -1072,5 +1072,149 @@ mod crazyhouse {
         let out = feed(&mut t, &r, 30);
         assert_eq!(out.state, TrackState::Tracking);
         assert!(out.fen.unwrap().contains("[Pp]"));
+    }
+}
+
+/// chess.com's fun modes: whole random games must be followed from the placements alone.
+mod fun_modes {
+    use super::*;
+    use crate::orient::{Structural, structural_orientation_for};
+    use fishy_engine::Rules;
+    use fishy_engine::rules::{on_rim, pockets_of, with_pockets};
+    use shakmaty::variant::VariantPosition;
+    use shakmaty::{EnPassantMode, File, Position, Rank, Square, fen::Fen};
+
+    fn square(i: usize) -> Square {
+        Square::from_coords(File::new((i % 8) as u32), Rank::new(7 - (i / 8) as u32))
+    }
+
+    fn placement(pos: &VariantPosition) -> Placement {
+        std::array::from_fn(|i| pos.board().piece_at(square(i)).map_or('.', |p| p.char()))
+    }
+
+    fn reading(p: Placement) -> Reading {
+        Reading { placement: p, confidence: 0.9, orientation: Orientation::White, last_move_squares: None, mover_hint: None }
+    }
+
+    fn show(t: &mut PositionTracker, p: Placement) -> Tracked {
+        t.update(&reading(p));
+        t.update(&reading(p))
+    }
+
+    fn board_of(t: &Tracked) -> String {
+        t.fen.as_deref().unwrap_or("none").split([' ', '[']).next().unwrap().replace('~', "")
+    }
+
+    fn rng(seed: &mut u64, n: usize) -> usize {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed % n as u64) as usize
+    }
+
+    #[test]
+    fn random_games_are_followed_in_every_mode() {
+        use Rules::*;
+        for rules in [Crazyhouse, Bughouse, Atomic, Giveaway, Horde, KingOfTheHill, ThreeCheck, TrapDoor] {
+            for game in 0..6u64 {
+                let mut seed = 0x9e37_79b9_7f4a_7c15 ^ (game + 1) ^ ((rules as u64) << 32);
+                let mut pos = rules.start();
+                let mut t = PositionTracker::with_variant(rules);
+                show(&mut t, placement(&pos));
+                for ply in 0..60 {
+                    if rules.outcome(&pos).is_known() {
+                        break;
+                    }
+                    if rules == Bughouse && rng(&mut seed, 4) == 0 {
+                        // The partner sends something, unseen by us.
+                        pos = with_pockets(&pos, pockets_of(["N", "p", "Q", "bP"][rng(&mut seed, 4)]));
+                    }
+                    let moves: Vec<_> = rules
+                        .legal_moves(&pos)
+                        .into_iter()
+                        .filter(|m| m.promotion().is_none_or(|r| r == shakmaty::Role::Queen))
+                        .collect();
+                    if moves.is_empty() {
+                        break;
+                    }
+                    let m = moves[rng(&mut seed, moves.len())];
+                    rules.play(&mut pos, m);
+                    if rules.outcome(&pos).is_known() {
+                        break;
+                    }
+                    let mut seen = placement(&pos);
+                    if rules.dropped(&pos) {
+                        // The hole where the ring was reads as nonsense.
+                        for i in (0..64).filter(|&i| on_rim(square(i))) {
+                            seen[i] = ['?', '.', '?', 'n'][(i + ply) % 4];
+                        }
+                    }
+                    let out = show(&mut t, seen);
+                    let want = Fen::from_position(&pos, EnPassantMode::Legal).to_string();
+                    assert_eq!(out.state, TrackState::Tracking, "{rules:?} game {game} ply {ply} {m}: {want}");
+                    assert_eq!(board_of(&out), want.split([' ', '[']).next().unwrap().replace('~', ""), "{rules:?} game {game} ply {ply}");
+                    assert_eq!(out.fen.unwrap().split(' ').nth(1), want.split(' ').nth(1), "{rules:?} side to move, ply {ply}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_trap_door_game_joined_midway_still_notices_the_drop() {
+        let r = Rules::TrapDoor;
+        let mut pos = r.parse("r6r/pppqkpbp/2np1np1/4p3/4P3/2NP1NP1/PPPQKPBP/R6R b - - 0 12").unwrap();
+        let mut t = PositionTracker::with_variant(r);
+        show(&mut t, placement(&pos));
+        let m = r.find_move(&pos, "b7b6").unwrap();
+        r.play(&mut pos, m);
+        let out = show(&mut t, placement(&pos));
+        let fen = out.fen.unwrap();
+        assert!(fen.starts_with("8/2pqkpb1/1pnp1np1/4p3/4P3/2NP1NP1/1PPQKPB1/8 w - "), "{fen}");
+        assert!(r.dropped(&r.parse(&fen).unwrap()));
+    }
+
+    #[test]
+    fn bughouse_pockets_come_from_the_screen() {
+        let mut t = PositionTracker::with_variant(Rules::Bughouse);
+        t.set_pocket_hint(Some("Nqq".into()));
+        let out = show(&mut t, placement(&Rules::Bughouse.start()));
+        let (_, pos) = (0, Rules::Bughouse.parse(out.fen.as_deref().unwrap()).unwrap());
+        assert_eq!(pos.pockets(), Some(&pockets_of("Nqq")));
+    }
+
+    #[test]
+    fn horde_and_kingless_boards_know_their_bottom() {
+        let p = placement(&Rules::Horde.start());
+        let mut turned = p;
+        turned.reverse();
+        assert_eq!(structural_orientation_for(Rules::Horde, &p, None, None), Structural::Decided(Orientation::White));
+        assert_eq!(structural_orientation_for(Rules::Horde, &turned, None, None), Structural::Decided(Orientation::Black));
+        // Giveaway without White's king.
+        let g = placement(&Rules::Giveaway.parse("rnbqkbnr/pppp1ppp/8/8/8/8/PPPPP1PP/RNBQ1BNR w - - 0 4").unwrap());
+        assert_eq!(structural_orientation_for(Rules::Giveaway, &g, None, None), Structural::Decided(Orientation::White));
+    }
+
+    #[test]
+    fn the_board_is_still_found_when_its_ring_has_dropped() {
+        let sc = Scene::new(start_placement());
+        let mut f = render(&sc);
+        let r = detect_board(&f, Site::ChessCom).unwrap();
+        assert!(crate::verify_board(&f, &r, Site::ChessCom) && crate::verify_inner_board(&f, &r));
+        let sq = r.size / 8.0;
+        for y in 0..f.height {
+            for x in 0..f.width {
+                let (c, w) = ((x as f32 - r.x) / sq, (y as f32 - r.y) / sq);
+                let on = |v: f32, a: f32, b: f32| v >= a && v < b;
+                if on(c, 0.0, 8.0) && on(w, 0.0, 8.0) && !(on(c, 1.0, 7.0) && on(w, 1.0, 7.0)) {
+                    let i = ((y * f.width + x) * 4) as usize;
+                    f.rgba[i..i + 3].copy_from_slice(&[24, 22, 20]);
+                }
+            }
+        }
+        assert!(!crate::verify_board(&f, &r, Site::ChessCom), "otherwise the inner check is not needed");
+        assert!(crate::verify_inner_board(&f, &r));
+        // Scrolled away: nothing there.
+        let away = BoardRect { x: r.x + sq * 0.5, ..r };
+        assert!(!crate::verify_inner_board(&f, &away));
     }
 }

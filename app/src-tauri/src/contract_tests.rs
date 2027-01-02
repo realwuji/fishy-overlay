@@ -58,6 +58,7 @@ fn default_settings_match_ts_default_settings() {
     // Display defaults the user sees should agree too.
     for path in [
         "/site",
+        "/gameMode",
         "/arrows/count",
         "/arrows/style",
         "/labels/classes/best/color",

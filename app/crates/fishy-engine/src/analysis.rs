@@ -2,11 +2,11 @@
 //! white-POV scores, SAN, win%/loss%, move classification, tactic tags (computed
 //! from real board geometry with `shakmaty`) and one-sentence explanations.
 
+use crate::rules::Rules;
 use crate::uci::{EngineError, EngineUpdate, RawLine, Score, parse_position};
 use serde::{Deserialize, Serialize};
 use shakmaty::attacks::{attacks as piece_attacks, between, ray};
-use shakmaty::san::SanPlus;
-use shakmaty::uci::UciMove;
+use shakmaty::san::{San, SanPlus, Suffix};
 use shakmaty::variant::VariantPosition;
 use shakmaty::{Bitboard, Board, Color, Move, Position, Role, Square};
 
@@ -283,6 +283,10 @@ struct Facts {
     moved: Option<Role>,
     promotion: Option<Role>,
     see: i32,
+    /// The move wins the game in a way these rules add to checkmate.
+    ending: Option<Rules>,
+    /// Atomic capture.
+    explodes: bool,
 }
 
 impl Facts {
@@ -294,7 +298,7 @@ impl Facts {
 }
 
 /// Compute tactic tags and supporting facts for `mv` played in `pos`.
-fn tactic_facts(pos: &VariantPosition, mv: &Move) -> Facts {
+fn tactic_facts(rules: Rules, pos: &VariantPosition, mv: &Move) -> Facts {
     let mut f = Facts {
         moved: Some(mv.role()),
         promotion: mv.promotion(),
@@ -303,9 +307,12 @@ fn tactic_facts(pos: &VariantPosition, mv: &Move) -> Facts {
     let us = pos.turn();
     let them = us.other();
     let mut after = pos.clone();
-    after.play_unchecked(*mv);
+    rules.play(&mut after, *mv);
 
-    if after.is_checkmate() {
+    // Mate, or whatever wins under these rules (an exploded king, the hill, a third check...).
+    let wins = rules.winner(&after) == Some(us);
+    f.ending = (wins && !after.is_checkmate()).then_some(rules);
+    if wins {
         f.push(TacticTag::Mate);
     }
     if after.is_check() {
@@ -323,6 +330,14 @@ fn tactic_facts(pos: &VariantPosition, mv: &Move) -> Facts {
     }
     if mv.is_promotion() {
         f.push(TacticTag::Promotion);
+    }
+
+    // Forks, pins and exchanges are normal-chess ideas: with explosions, compulsory captures or a
+    // ring about to drop they would say things that are not true.
+    if matches!(rules, Rules::Atomic | Rules::Giveaway) || (rules == Rules::TrapDoor && f.ending.is_some()) {
+        f.captured = mv.capture().map(|r| (r, mv.to()));
+        f.explodes = rules == Rules::Atomic && mv.is_capture();
+        return finish_tags(f);
     }
 
     let before_board = pos.board();
@@ -529,6 +544,16 @@ fn join_phrases(parts: &[String]) -> String {
 /// The tactical sentence without trailing punctuation, if the move has anything to say.
 fn tactic_phrase(f: &Facts, brilliant: bool) -> Option<String> {
     let has = |t: TacticTag| f.tags.contains(&t);
+    if let Some(rules) = f.ending {
+        return Some(match rules {
+            Rules::Atomic => "Blows up the king and wins".into(),
+            Rules::Giveaway => "Gives away everything and wins".into(),
+            Rules::Horde => "Captures the last of the horde and wins".into(),
+            Rules::KingOfTheHill => "Brings the king to the centre and wins".into(),
+            Rules::ThreeCheck => "Gives the third check and wins".into(),
+            _ => "Wins: the other king falls with the trap doors".into(),
+        });
+    }
     if has(TacticTag::Mate) {
         return Some("Delivers checkmate".into());
     }
@@ -585,7 +610,11 @@ fn tactic_phrase(f: &Facts, brilliant: bool) -> Option<String> {
         return Some("Captures a pawn en passant".into());
     }
     if let Some((role, sq)) = f.captured {
-        return Some(format!("Captures the {} on {sq}", role_name(role)));
+        return Some(if f.explodes {
+            format!("Captures the {} on {sq} and blows up the pieces around it", role_name(role))
+        } else {
+            format!("Captures the {} on {sq}", role_name(role))
+        });
     }
     if has(TacticTag::Castle) {
         return Some("Castles, tucking the king away and activating the rook".into());
@@ -652,7 +681,23 @@ struct Prepared {
     pv_san: Vec<String>,
 }
 
-fn prepare(pos: &VariantPosition, line: &RawLine) -> Result<Prepared, EngineError> {
+/// SAN of `mv`, then play it.
+fn san_and_play(rules: Rules, pos: &mut VariantPosition, mv: Move) -> String {
+    if rules != Rules::TrapDoor && rules != Rules::Bughouse {
+        return SanPlus::from_move_and_play_unchecked(pos, mv).to_string();
+    }
+    let san = San::from_move(pos, mv);
+    let us = pos.turn();
+    rules.play(pos, mv);
+    let suffix = if pos.is_check() {
+        Some(if rules.winner(pos) == Some(us) { Suffix::Checkmate } else { Suffix::Check })
+    } else {
+        None
+    };
+    SanPlus { san, suffix }.to_string()
+}
+
+fn prepare(rules: Rules, pos: &VariantPosition, line: &RawLine) -> Result<Prepared, EngineError> {
     let turn = pos.turn();
     let (cp, mate) = white_pov(line.score, turn);
     let win = white_win(cp, mate);
@@ -661,10 +706,7 @@ fn prepare(pos: &VariantPosition, line: &RawLine) -> Result<Prepared, EngineErro
     let mut pv_uci = Vec::new();
     let mut pv_san = Vec::new();
     for tok in line.pv.iter().take(MAX_PV_PLIES) {
-        let parsed = tok
-            .parse::<UciMove>()
-            .ok()
-            .and_then(|u| u.to_move(&cur).ok());
+        let parsed = rules.find_move(&cur, tok);
         let Some(mv) = parsed else {
             if first.is_none() {
                 return Err(EngineError::Protocol(format!(
@@ -673,7 +715,7 @@ fn prepare(pos: &VariantPosition, line: &RawLine) -> Result<Prepared, EngineErro
             }
             break;
         };
-        pv_san.push(SanPlus::from_move_and_play_unchecked(&mut cur, mv).to_string());
+        pv_san.push(san_and_play(rules, &mut cur, mv));
         pv_uci.push(tok.clone());
         first.get_or_insert(mv);
     }
@@ -693,7 +735,8 @@ fn prepare(pos: &VariantPosition, line: &RawLine) -> Result<Prepared, EngineErro
 /// Turn a raw engine snapshot into the UI-facing frame: SAN conversion,
 /// white-POV scores, win%, loss%, classification, tactic tags, explanations.
 pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, EngineError> {
-    let pos = parse_position(&update.fen)?;
+    let (rules, pos) = parse_position(&update.fen)?;
+    let fen = Rules::split(&update.fen).1.to_owned();
     let turn = pos.turn();
     let side_to_move = if turn == Color::White { "w" } else { "b" }.to_owned();
 
@@ -701,18 +744,17 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
     raw.sort_by_key(|l| l.multipv);
     let prepared: Vec<Prepared> = raw
         .into_iter()
-        .map(|l| prepare(&pos, l))
+        .map(|l| prepare(rules, &pos, l))
         .collect::<Result<_, _>>()?;
 
     if prepared.is_empty() {
         // No search lines: terminal position (or search not started).
-        let (mate, win) = if pos.is_checkmate() {
-            (Some(0), if turn == Color::White { 0.0 } else { 100.0 })
-        } else {
-            (None, 50.0)
+        let (mate, win) = match rules.winner(&pos) {
+            Some(w) => (Some(0), if w == Color::White { 100.0 } else { 0.0 }),
+            None => (None, 50.0),
         };
         return Ok(AnalysisFrame {
-            fen: update.fen.clone(),
+            fen,
             side_to_move,
             depth: update.depth,
             nps: update.nps,
@@ -735,7 +777,7 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
         .iter()
         .map(|p| p.mover_win)
         .fold(f64::MIN, f64::max);
-    let facts: Vec<Facts> = prepared.iter().map(|p| tactic_facts(&pos, &p.mv)).collect();
+    let facts: Vec<Facts> = prepared.iter().map(|p| tactic_facts(rules, &pos, &p.mv)).collect();
     let is_sac = |i: usize| facts[i].tags.contains(&TacticTag::Sacrifice);
 
     // Only-move: the top line is much better than the best alternative.
@@ -792,7 +834,7 @@ pub fn build_frame(update: &EngineUpdate, ts: u64) -> Result<AnalysisFrame, Engi
 
     let top = &prepared[0];
     Ok(AnalysisFrame {
-        fen: update.fen.clone(),
+        fen,
         side_to_move,
         depth: update.depth,
         nps: update.nps,
@@ -914,7 +956,7 @@ impl StabilityTracker {
     /// (1 for a forced move, otherwise `min_depth`).
     pub fn initial_target(&self, fen: &str) -> u32 {
         match parse_position(fen) {
-            Ok(p) if p.legal_moves().len() <= 1 => 1,
+            Ok((r, p)) if r.legal_moves(&p).len() <= 1 => 1,
             _ => self.cfg.min_depth,
         }
     }
@@ -923,7 +965,7 @@ impl StabilityTracker {
         if self.fen.as_deref() != Some(update.fen.as_str()) {
             self.reset();
             self.fen = Some(update.fen.clone());
-            self.forced = parse_position(&update.fen).is_ok_and(|p| p.legal_moves().len() <= 1);
+            self.forced = parse_position(&update.fen).is_ok_and(|(r, p)| r.legal_moves(&p).len() <= 1);
         }
         let depth = update.depth;
         let top = update
@@ -1005,6 +1047,7 @@ fn uci_to_square(uci: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shakmaty::uci::UciMove;
 
     const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -1032,13 +1075,13 @@ mod tests {
     }
 
     fn facts(fen: &str, uci: &str) -> Facts {
-        let pos = parse_position(fen).unwrap();
+        let pos = parse_position(fen).unwrap().1;
         let mv = uci.parse::<UciMove>().unwrap().to_move(&pos).unwrap();
-        tactic_facts(&pos, &mv)
+        tactic_facts(Rules::Chess, &pos, &mv)
     }
 
     fn explain_single(fen: &str, uci: &str, cp: i32) -> CandidateMove {
-        let pos = parse_position(fen).unwrap();
+        let pos = parse_position(fen).unwrap().1;
         let sign = if pos.turn() == Color::White { 1 } else { -1 };
         let f = build_frame(
             &update(fen, vec![line(1, Score::Cp(cp * sign), &[uci])], true),
@@ -1313,10 +1356,10 @@ mod tests {
 
     #[test]
     fn see_values() {
-        let pos = parse_position("4k3/8/2p5/3p4/8/8/8/3QK3 w - - 0 1").unwrap();
+        let pos = parse_position("4k3/8/2p5/3p4/8/8/8/3QK3 w - - 0 1").unwrap().1;
         let mv = "d1d5".parse::<UciMove>().unwrap().to_move(&pos).unwrap();
         assert_eq!(see(pos.board(), &mv), -8, "queen for a defended pawn");
-        let pos = parse_position("4k3/8/8/3p4/8/8/8/3QK3 w - - 0 1").unwrap();
+        let pos = parse_position("4k3/8/8/3p4/8/8/8/3QK3 w - - 0 1").unwrap().1;
         let mv = "d1d5".parse::<UciMove>().unwrap().to_move(&pos).unwrap();
         assert_eq!(see(pos.board(), &mv), 1, "free pawn");
     }
@@ -1448,7 +1491,7 @@ mod tests {
     fn forced_move_is_immediately_stable() {
         // Ka1 is in check from Ra8 and Rh2 covers rank 2: Kb1 is the only legal move.
         let fen = "r6k/8/8/8/8/8/7r/K7 w - - 0 1";
-        assert_eq!(parse_position(fen).unwrap().legal_moves().len(), 1);
+        assert_eq!(parse_position(fen).unwrap().1.legal_moves().len(), 1);
         let mut t = StabilityTracker::default();
         assert_eq!(t.initial_target(fen), 1);
         let s = t.feed(&snap(fen, 1, Score::Cp(-900), "a1b1", false));

@@ -383,3 +383,126 @@ fn fairy_stockfish_plays_crazyhouse_with_drops() {
     let done = wait_for(&rx, "fairy's busy position", |u| u.done && u.fen == BUSY);
     build_frame(&done, 0).expect("its lines must be playable in our rules");
 }
+
+fn fairy_binary() -> Option<PathBuf> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/binaries");
+    std::env::var_os("FISHY_FAIRY").map(PathBuf::from).or_else(|| {
+        std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("fairy-stockfish-")))
+    })
+    .filter(|p| p.is_file())
+}
+
+const FUN: [fishy_engine::Rules; 8] = {
+    use fishy_engine::Rules::*;
+    [Crazyhouse, Bughouse, Atomic, Giveaway, Horde, KingOfTheHill, ThreeCheck, TrapDoor]
+};
+
+fn trap_door_file(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("fishy-{name}-{}.ini", std::process::id()));
+    std::fs::write(&p, fishy_engine::rules::trap_door_ini()).unwrap();
+    p
+}
+
+/// Positions from random games (only ones Fairy-Stockfish is given: Trap Door after the drop).
+fn random_positions(rules: fishy_engine::Rules, want: usize) -> Vec<(String, usize)> {
+    use shakmaty::{EnPassantMode, fen::Fen};
+    let mut seed = 0x1234_5678_9abc_def1u64 ^ rules as u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut out = Vec::new();
+    while out.len() < want {
+        let mut pos = rules.start();
+        for _ in 0..90 {
+            let moves = rules.legal_moves(&pos);
+            if moves.is_empty() || rules.outcome(&pos).is_known() {
+                break;
+            }
+            let fits = rules != fishy_engine::Rules::TrapDoor || (rules.dropped(&pos) && !rules.pawn_on_new_last_rank(&pos));
+            if fits && next(4) == 0 {
+                out.push((Fen::from_position(&pos, EnPassantMode::Legal).to_string(), moves.len()));
+            }
+            let m = moves[next(moves.len())];
+            rules.play(&mut pos, m);
+        }
+    }
+    out.truncate(want);
+    out
+}
+
+/// Our rules and Fairy-Stockfish's must allow the same number of moves everywhere.
+#[test]
+fn fun_mode_rules_agree_with_fairy_stockfish() {
+    use std::io::Write;
+    let Some(bin) = fairy_binary() else {
+        eprintln!("SKIP: no Fairy-Stockfish binary");
+        return;
+    };
+    let ini = trap_door_file("perft");
+    for rules in FUN {
+        let cases = random_positions(rules, 250);
+        let mut child = std::process::Command::new(&bin)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut script = format!("uci\nsetoption name VariantPath value {}\nsetoption name UCI_Variant value {}\n", ini.display(), rules.name());
+        for (fen, _) in &cases {
+            script += &format!("position fen {fen}\ngo perft 1\n");
+        }
+        script += "quit\n";
+        let mut stdin = child.stdin.take().unwrap();
+        let feeder = std::thread::spawn(move || stdin.write_all(script.as_bytes()).unwrap());
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        feeder.join().unwrap();
+        let counts: Vec<usize> = out.lines().filter_map(|l| l.strip_prefix("Nodes searched: ")?.trim().parse().ok()).collect();
+        assert_eq!(counts.len(), cases.len(), "{rules:?}");
+        let bad: Vec<_> = cases.iter().zip(&counts).filter(|((_, a), b)| a != *b).take(4).collect();
+        assert!(bad.is_empty(), "{rules:?}: (fen, ours), fairy: {bad:#?}");
+    }
+    let _ = std::fs::remove_file(ini);
+}
+
+/// Every mode gives playable lines, from Fairy-Stockfish and from the built-in stand-in.
+#[test]
+fn every_fun_mode_is_analysed() {
+    let Some(bin) = fairy_binary() else {
+        eprintln!("SKIP: no Fairy-Stockfish binary");
+        return;
+    };
+    let ini = trap_door_file("analyse");
+    let ini_s = ini.display().to_string();
+    for rules in FUN {
+        let cfg = EngineConfig { multi_pv: 3, depth_limit: Some(8), threads: 1, hash_mb: 16, ..EngineConfig::default() };
+        let (tx, rx) = mpsc::channel();
+        let options = [("VariantPath", ini_s.as_str()), ("UCI_Variant", rules.name())];
+        let e = Engine::spawn_variant(&bin, cfg, &options, move |u| {
+            let _ = tx.send(u);
+        })
+        .unwrap();
+        for (fen, _) in random_positions(rules, 6) {
+            let fen = rules.tag(&fen);
+            e.analyze(&fen).unwrap();
+            let done = wait_for(&rx, "fairy", |u| u.done && u.fen == fen);
+            let frame = build_frame(&done, 0).unwrap_or_else(|e| panic!("{rules:?} {fen}: {e}"));
+            assert!(!frame.candidates.is_empty(), "{rules:?} {fen}");
+            assert!(!frame.fen.contains(':'), "the tag must not reach the overlay");
+        }
+        for (fen, _) in random_positions(rules, 3) {
+            let (_, pos) = (0, rules.parse(&fen).unwrap());
+            let mut best = None;
+            fishy_engine::fallback::search(rules, &pos, 1, 3, Duration::from_secs(3), &|| false, |_, l| best = Some(l));
+            let best = best.expect("a line");
+            assert!(rules.find_move(&pos, &best[0].pv[0]).is_some(), "{rules:?} {fen}");
+        }
+    }
+    let _ = std::fs::remove_file(ini);
+}

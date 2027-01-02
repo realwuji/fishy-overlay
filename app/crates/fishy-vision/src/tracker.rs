@@ -31,7 +31,8 @@
 
 use crate::recognize::{Orientation, Placement, Reading};
 use serde::{Deserialize, Serialize};
-use shakmaty::variant::{Variant, VariantPosition};
+use fishy_engine::rules::{DROP_MOVE, Rules, on_rim, pockets_of, with_pockets};
+use shakmaty::variant::VariantPosition;
 use shakmaty::{
     CastlingMode, Color, EnPassantMode, File, Move, Position, Rank, Role, Square, fen::Fen,
 };
@@ -107,8 +108,8 @@ pub struct PositionTracker {
     mover_hint: Option<Color>,
     /// The orientation is decided elsewhere (see `orient.rs`); never second-guess it.
     orientation_locked: bool,
-    /// Chess or Crazyhouse.
-    variant: Variant,
+    /// The rules of the game on the board.
+    rules: Rules,
     /// Pocket contents read from the screen (FEN pocket letters, e.g. "Qpp"), used only when a
     /// position has to be adopted from the picture alone.
     pocket_hint: Option<String>,
@@ -164,8 +165,13 @@ fn flip(o: Orientation) -> Orientation {
     }
 }
 
-fn start_placement() -> Placement {
-    placement_of(&Chess::default())
+fn start_placement(rules: Rules) -> Placement {
+    placement_of(&rules.start())
+}
+
+/// Trap Door: nothing stands on the outer ring.
+fn ring_empty(p: &Placement) -> bool {
+    (0..64).all(|i| !on_rim(square_of(i)) || p[i] == '.')
 }
 
 fn fen_of(pos: &Chess) -> String {
@@ -186,25 +192,36 @@ fn other(c: Color) -> Color {
 /// Legal continuations of `pos` of exactly `plies` plies whose resulting
 /// placement is compatible with `reading`.
 fn search(
+    rules: Rules,
     pos: &Chess,
     reading: &Placement,
     plies: usize,
     path: &mut Vec<Move>,
     out: &mut Vec<(Vec<Move>, Chess)>,
 ) {
-    for m in pos.legal_moves() {
+    for m in rules.legal_moves(pos) {
         let mut next = pos.clone();
-        next.play_unchecked(m);
+        rules.play(&mut next, m);
         let pl = placement_of(&next);
         path.push(m);
         if plies == 1 {
             if compatible(&pl, reading) {
                 out.push((path.clone(), next));
             }
-        } else if known_diff(&pl, reading) <= 4 * (plies - 1) {
-            search(&next, reading, plies - 1, path, out);
+        } else if known_diff(&pl, reading) <= rules_reach(rules, pos) * (plies - 1) {
+            search(rules, &next, reading, plies - 1, path, out);
         }
         path.pop();
+    }
+}
+
+/// Most squares one move can change: castling changes four, an Atomic capture up to ten, and the
+/// last Trap Door move before the drop takes the whole ring with it.
+fn rules_reach(rules: Rules, pos: &Chess) -> usize {
+    match rules {
+        Rules::Atomic => 10,
+        Rules::TrapDoor if pos.fullmoves().get() + 1 == DROP_MOVE => 32,
+        _ => 4,
     }
 }
 
@@ -225,14 +242,23 @@ fn pick(mut matches: Vec<(Vec<Move>, Chess)>) -> Option<(Vec<Move>, Chess)> {
     }
 }
 
-/// Both kings, plausible piece counts: the minimum to adopt a placement.
-fn plausible(p: &Placement, max_pawns: usize) -> bool {
+/// Kings and piece counts that fit the rules: the minimum to adopt a placement.
+fn plausible(p: &Placement, rules: Rules) -> bool {
     let count = |c: char| p.iter().filter(|&&x| x == c).count();
-    count('K') == 1
-        && count('k') == 1
-        && count('P') <= max_pawns
-        && count('p') <= max_pawns
+    rules.kings_ok(Color::White, count('K'))
+        && rules.kings_ok(Color::Black, count('k'))
+        && !too_many(p, rules)
         && !p.contains(&'?')
+}
+
+/// More men of one colour than these rules allow.
+fn too_many(p: &Placement, rules: Rules) -> bool {
+    [Color::White, Color::Black].into_iter().any(|c| {
+        let (men, pawns) = rules.limits(c);
+        let mine = |x: &&char| x.is_ascii_alphabetic() && x.is_ascii_uppercase() == c.is_white();
+        p.iter().filter(mine).count() > men
+            || p.iter().filter(mine).filter(|x| x.eq_ignore_ascii_case(&'p')).count() > pawns
+    })
 }
 
 fn castling_field(p: &Placement) -> String {
@@ -258,9 +284,10 @@ fn castling_field(p: &Placement) -> String {
 /// Who is to move in a position still close to the start, judged from how many men each side
 /// has moved (White moves first, so equal counts mean White). `None` once material is missing or
 /// the position is too far from the start for the count to mean anything.
-fn opening_turn(p: &Placement) -> Option<Color> {
-    let start = start_placement();
-    if p.iter().filter(|c| c.is_ascii_alphabetic()).count() != 32 {
+fn opening_turn(p: &Placement, rules: Rules) -> Option<Color> {
+    let start = start_placement(rules);
+    let men = |p: &Placement| p.iter().filter(|c| c.is_ascii_alphabetic()).count();
+    if men(p) != men(&start) {
         return None;
     }
     let off = |white: bool| {
@@ -286,7 +313,7 @@ fn opening_turn(p: &Placement) -> Option<Color> {
 fn position_from_placement(
     p: &Placement,
     hint: Color,
-    variant: Variant,
+    rules: Rules,
     pockets: Option<&str>,
 ) -> Option<Chess> {
     let mut board = String::new();
@@ -311,24 +338,32 @@ fn position_from_placement(
             board.push('/');
         }
     }
-    let castling = castling_field(p);
+    let mut castling = castling_field(p);
+    // Which move it is only matters to Trap Door: an empty ring has dropped; otherwise the men
+    // that left home give the earliest it can be.
+    let mut number = 1;
+    if rules == Rules::TrapDoor {
+        if ring_empty(p) {
+            number = DROP_MOVE;
+            castling = "-".to_owned();
+        } else {
+            let start = start_placement(rules);
+            let moved = (0..64).filter(|&i| start[i].is_ascii_alphabetic() && p[i] != start[i]).count() as u32;
+            number = (moved / 2 + 1).min(DROP_MOVE - 1);
+        }
+    }
+    if rules == Rules::Giveaway {
+        castling = "-".to_owned(); // no castling in Giveaway
+    }
     let try_turn = |turn: Color| -> Option<Chess> {
-        let bank = match (variant, pockets) {
-            (Variant::Crazyhouse, Some(bank)) => format!("[{bank}]"),
-            (Variant::Crazyhouse, None) => "[]".to_owned(),
-            _ => String::new(),
-        };
+        let bank = if rules.has_pockets() { format!("[{}]", pockets.unwrap_or_default()) } else { String::new() };
         let fen = format!(
-            "{board}{bank} {} {castling} - 0 1",
+            "{board}{bank} {} {castling} - 0 {number}",
             if turn == Color::White { 'w' } else { 'b' }
         );
-        let parsed: Fen = fen.parse().ok()?;
-        Chess::from_setup(variant, parsed.into_setup(), CastlingMode::Standard)
-            // Fun modes (seven queens, all-knights...) have more promoted pieces than a game
-            // could produce; that is still a position to analyse.
-            .or_else(|e| e.ignore_too_much_material())
-            .or_else(|e| e.ignore_invalid_castling_rights())
-            .ok()
+        // (Seven queens, all-knights... have more promoted pieces than a game could produce;
+        // `parse` accepts those.)
+        rules.parse(&fen).ok()
     };
     // A side whose opponent is in check must be the one to move.
     let (first, second) = (hint, other(hint));
@@ -361,14 +396,14 @@ impl PositionTracker {
             turn_hint: Color::White,
             mover_hint: None,
             orientation_locked: false,
-            variant: Variant::Chess,
+            rules: Rules::Chess,
             pocket_hint: None,
         }
     }
 
-    /// A tracker for `variant` (Crazyhouse drops are tracked like any other legal move).
-    pub fn with_variant(variant: Variant) -> Self {
-        PositionTracker { variant, ..Self::new() }
+    /// A tracker for a game played under `rules` (drops are tracked like any other legal move).
+    pub fn with_variant(rules: Rules) -> Self {
+        PositionTracker { rules, ..Self::new() }
     }
 
     /// The pockets seen on screen in the latest frame (FEN letters, upper case = White's).
@@ -412,20 +447,13 @@ impl PositionTracker {
 
     /// Start tracking from the standard start position with `white_to_move = true`.
     pub fn reset_to_start(&mut self) {
-        self.install(Chess::new(self.variant), None);
+        self.install(self.rules.start(), None);
     }
 
     /// Start from an arbitrary known FEN (e.g. puzzle/analysis boards).
     #[allow(clippy::result_large_err)]
     pub fn reset_to_fen(&mut self, fen: &str) -> Result<(), String> {
-        let parsed: Fen = fen
-            .trim()
-            .parse()
-            .map_err(|e| format!("invalid FEN: {e}"))?;
-        let pos: Chess = Chess::from_setup(self.variant, parsed.into_setup(), CastlingMode::Standard)
-            .or_else(|e| e.ignore_too_much_material())
-            .or_else(|e| e.ignore_invalid_castling_rights())
-            .map_err(|e| format!("illegal position: {e}"))?;
+        let pos = self.rules.parse(fen).map_err(|e| format!("illegal position: {e}"))?;
         self.install(pos, None);
         Ok(())
     }
@@ -452,7 +480,7 @@ impl PositionTracker {
         let mut pos = from.clone();
         for m in path {
             let uci = uci_of(m);
-            pos.play_unchecked(*m);
+            self.rules.play(&mut pos, *m);
             self.entries.push(Entry {
                 placement: placement_of(&pos),
                 pos: pos.clone(),
@@ -489,7 +517,7 @@ impl PositionTracker {
     }
 
     fn adopt(&mut self, p: &Placement) -> bool {
-        if !plausible(p, if self.variant == Variant::Crazyhouse { 16 } else { 8 }) {
+        if !plausible(p, self.rules) {
             return false;
         }
         // Without move history the pockets can only come from the screen; guessing them empty
@@ -498,8 +526,10 @@ impl PositionTracker {
         let pockets = self
             .pocket_hint
             .clone()
-            .or_else(|| (p.iter().filter(|c| c.is_ascii_alphabetic()).count() == 32).then(String::new));
-        if self.variant == Variant::Crazyhouse && pockets.is_none() {
+            .or_else(|| (p.iter().filter(|c| c.is_ascii_alphabetic()).count() == 32).then(String::new))
+            // Bughouse pockets are read again every frame, so empty ones are a fine start.
+            .or_else(|| (self.rules == Rules::Bughouse).then(String::new));
+        if self.rules.has_pockets() && pockets.is_none() {
             return false;
         }
         // Joining a game in progress: the side that did NOT make the highlighted last move is to
@@ -507,15 +537,98 @@ impl PositionTracker {
         let turn = self
             .mover_hint
             .map(other)
-            .or_else(|| opening_turn(p))
+            .or_else(|| opening_turn(p, self.rules))
             .unwrap_or(self.turn_hint);
-        match position_from_placement(p, turn, self.variant, pockets.as_deref()) {
+        match position_from_placement(p, turn, self.rules, pockets.as_deref()) {
             Some(pos) => {
                 self.install(pos, None);
                 true
             }
             None => false,
         }
+    }
+
+    /// The position to look for the next move in. In Bughouse a piece may arrive from the
+    /// partner and be dropped between two looks at the pocket, so any drop is allowed.
+    fn searchable(&self, pos: &Chess) -> Chess {
+        if self.rules != Rules::Bughouse {
+            return pos.clone();
+        }
+        let mut pockets = pos.pockets().copied().unwrap_or_default();
+        for side in [&mut pockets.white, &mut pockets.black] {
+            for n in [&mut side.pawn, &mut side.knight, &mut side.bishop, &mut side.rook, &mut side.queen] {
+                *n = (*n).max(1);
+            }
+        }
+        with_pockets(pos, pockets)
+    }
+
+    /// Bughouse: the pockets are whatever the screen shows.
+    fn sync_pockets(&mut self) {
+        if self.rules != Rules::Bughouse {
+            return;
+        }
+        let Some(hint) = self.pocket_hint.as_deref().map(pockets_of) else { return };
+        let cursor = self.cursor;
+        if let Some(e) = self.entries.get_mut(cursor)
+            && e.pos.pockets() != Some(&hint)
+        {
+            e.pos = with_pockets(&e.pos, hint);
+        }
+    }
+
+    /// Trap Door: the ring is gone although the game was joined without knowing the move number.
+    fn explain_drop(&mut self, p: &Placement, cur: &Entry) -> bool {
+        if self.rules != Rules::TrapDoor || self.rules.dropped(&cur.pos) || !ring_empty(p) || ring_empty(&cur.placement) {
+            return false;
+        }
+        let mut level = vec![(cur.pos.clone(), cur.last_move.clone())];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for (pos, last) in &level {
+                let fallen = Rules::drop_ring(pos);
+                if compatible(&placement_of(&fallen), p) {
+                    self.install(fallen, last.clone());
+                    return true;
+                }
+                for m in self.rules.legal_moves(pos) {
+                    let mut after = pos.clone();
+                    after.play_unchecked(m);
+                    // Only lines that can still lead to `p` inside the ring.
+                    let pl = placement_of(&after);
+                    let off = (0..64).filter(|&i| !on_rim(square_of(i)) && p[i] != '?' && pl[i] != p[i]).count();
+                    if off <= 2 {
+                        next.push((after, Some(uci_of(&m))));
+                    }
+                }
+            }
+            level = next;
+        }
+        false
+    }
+
+    /// Trap Door: what the fallen ring looks like is not chess squares, so once it is gone it is
+    /// read as empty. It counts as gone when the game says so, or when no man is left on it, or
+    /// when several men vanished from it at once.
+    fn mask_ring(&self, p: &mut Placement) -> bool {
+        if self.rules != Rules::TrapDoor {
+            return false;
+        }
+        let ring = || (0..64).filter(|&i| on_rim(square_of(i)));
+        let gone = match self.current() {
+            Some(e) if self.rules.dropped(&e.pos) => {
+                // (A new game puts the whole ring back.)
+                ring().filter(|&i| p[i].is_ascii_alphabetic()).count() < 12
+            }
+            Some(e) => ring().filter(|&i| e.placement[i] != '.' && e.placement[i] != p[i]).count() >= 3 || ring().all(|i| !p[i].is_ascii_alphabetic()),
+            None => ring().all(|i| !p[i].is_ascii_alphabetic()),
+        };
+        if gone {
+            for i in ring() {
+                p[i] = '.';
+            }
+        }
+        gone
     }
 
     /// Explain `p` as nothing, one move, a takeback/navigation, a new game or two moves.
@@ -525,15 +638,16 @@ impl PositionTracker {
             self.recovered();
             return true;
         }
-        if !p.contains(&'?') && *p == start_placement() {
+        if !p.contains(&'?') && *p == start_placement(self.rules) {
             self.reset_to_start();
             return true;
         }
+        let base = self.searchable(&cur.pos);
         // One legal move.
         let mut found = Vec::new();
-        search(&cur.pos, p, 1, &mut Vec::new(), &mut found);
+        search(self.rules, &base, p, 1, &mut Vec::new(), &mut found);
         if let Some((path, _)) = pick(found) {
-            self.advance(&path, &cur.pos);
+            self.advance(&path, &base);
             self.recovered();
             return true;
         }
@@ -546,9 +660,9 @@ impl PositionTracker {
         }
         // A move plus the reply between two frames.
         let mut found = Vec::new();
-        search(&cur.pos, p, 2, &mut Vec::new(), &mut found);
+        search(self.rules, &base, p, 2, &mut Vec::new(), &mut found);
         if let Some((path, _)) = pick(found) {
-            self.advance(&path, &cur.pos);
+            self.advance(&path, &base);
             self.recovered();
             return true;
         }
@@ -560,7 +674,7 @@ impl PositionTracker {
         let Some(cur) = self.current().cloned() else {
             // Not calibrated: join the game wherever it is. A start position seen from black's
             // side is recognised as such instead of being adopted upside down.
-            if !self.orientation_locked && !p.contains(&'?') && *p == rotated(&start_placement()) {
+            if !self.orientation_locked && !p.contains(&'?') && *p == rotated(&start_placement(self.rules)) {
                 self.orientation = flip(self.orientation);
                 self.pending = None;
                 self.pending_count = 0;
@@ -570,7 +684,7 @@ impl PositionTracker {
             }
             return;
         };
-        if self.explain(p, &cur) {
+        if self.explain(p, &cur) || self.explain_drop(p, &cur) {
             return;
         }
         // The board may have been turned around (a new game as the other colour): the same
@@ -586,9 +700,9 @@ impl PositionTracker {
         }
         // The side to move was guessed wrong when the game was joined (or the same side moved
         // twice on an analysis board): a legal move by the other side explains the reading.
-        if let Ok(swapped) = cur.pos.clone().swap_turn() {
+        if let Ok(swapped) = self.searchable(&cur.pos).swap_turn() {
             let mut found = Vec::new();
-            search(&swapped, p, 1, &mut Vec::new(), &mut found);
+            search(self.rules, &swapped, p, 1, &mut Vec::new(), &mut found);
             if let Some((path, _)) = pick(found) {
                 self.install(swapped.clone(), None);
                 self.advance(&path, &swapped);
@@ -640,7 +754,9 @@ impl PositionTracker {
         // 3 plies from the current position.
         if let Some(cur) = self.current().cloned() {
             let mut found = Vec::new();
-            search(&cur.pos, p, 3, &mut Vec::new(), &mut found);
+            // (With both pockets open to any drop three plies are far too many lines.)
+            let plies = if self.rules == Rules::Bughouse { 2 } else { 3 };
+            search(self.rules, &cur.pos, p, plies, &mut Vec::new(), &mut found);
             if let Some((path, _)) = pick(found) {
                 self.advance(&path, &cur.pos);
                 self.recovered();
@@ -653,7 +769,7 @@ impl PositionTracker {
                 }
                 let base = self.entries[i].clone();
                 let mut found = Vec::new();
-                search(&base.pos, p, 1, &mut Vec::new(), &mut found);
+                search(self.rules, &base.pos, p, 1, &mut Vec::new(), &mut found);
                 if let Some((path, _)) = pick(found) {
                     self.cursor = i;
                     self.advance(&path, &base.pos);
@@ -674,29 +790,28 @@ impl PositionTracker {
             Some('b') => Some(Color::Black),
             _ => None,
         };
-        let unknown = reading.placement.iter().filter(|&&c| c == '?').count();
-        let count = |f: fn(&char) -> bool| reading.placement.iter().filter(|c| f(c)).count();
+        let mut placement = reading.placement;
+        let ring_gone = self.mask_ring(&mut placement);
+        // The fallen ring (28 of 64 squares) cannot be read and drags the average down.
+        let min_confidence = if ring_gone { MIN_CONFIDENCE * 0.5 } else { MIN_CONFIDENCE };
+        let unknown = placement.iter().filter(|&&c| c == '?').count();
         // More pieces of one colour than a game can contain: the colours were misread.
-        // (In Crazyhouse captured men change sides, so a colour can hold far more.)
-        let (max_men, max_pawns) = if self.variant == Variant::Crazyhouse { (30, 16) } else { (16, 8) };
-        let impossible = count(char::is_ascii_uppercase) > max_men
-            || count(char::is_ascii_lowercase) > max_men
-            || reading.placement.iter().filter(|&&c| c == 'P').count() > max_pawns
-            || reading.placement.iter().filter(|&&c| c == 'p').count() > max_pawns;
-        if reading.confidence < MIN_CONFIDENCE || unknown > MAX_UNKNOWN || impossible {
+        let impossible = too_many(&placement, self.rules);
+        if reading.confidence < min_confidence || unknown > MAX_UNKNOWN || impossible {
             self.pending = None;
             self.pending_count = 0;
             return self.snapshot();
         }
-        if self.pending.as_ref() == Some(&reading.placement) {
+        if self.pending.as_ref() == Some(&placement) {
             self.pending_count = self.pending_count.saturating_add(1);
         } else {
-            self.pending = Some(reading.placement);
+            self.pending = Some(placement);
             self.pending_count = 1;
         }
         if self.pending_count >= 2 {
-            self.process_stable(&reading.placement);
+            self.process_stable(&placement);
         }
+        self.sync_pockets();
         self.snapshot()
     }
 }

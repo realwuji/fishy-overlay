@@ -36,8 +36,8 @@ use crate::{
     tracker::{PositionTracker, TrackState, Tracked},
 };
 use serde::{Deserialize, Serialize};
-use shakmaty::variant::Variant;
-use shakmaty::{CastlingMode, Chess, Position, fen::Fen};
+use fishy_engine::Rules;
+use shakmaty::{CastlingMode, Chess, Color, fen::Fen};
 
 /// Status shown while the orientation is undecided (both fit, or none could be established).
 pub const MSG_CANT_TELL: &str =
@@ -120,11 +120,7 @@ pub fn placement_of_fen(fen: &str) -> Option<Placement> {
         _ => fen.to_owned(),
     };
     let parsed: Fen = plain.trim().parse().ok()?;
-    let pos: Chess = parsed
-        .into_position(CastlingMode::Standard)
-        .or_else(|e| e.ignore_too_much_material())
-        .ok()?;
-    let board = pos.board();
+    let board = &parsed.as_setup().board;
     let mut p = ['.'; 64];
     for (i, c) in p.iter_mut().enumerate() {
         let sq = shakmaty::Square::from_coords(
@@ -201,20 +197,24 @@ fn legal_for(p: &Placement, allowed: &[char]) -> bool {
 
 /// Naturalness of `p` read as a game seen with white at the bottom (higher = more natural), or
 /// `None` when it is impossible under that reading.
-fn naturalness(p: &Placement, mover: Option<char>, last: Option<(u8, u8)>) -> Option<f32> {
+fn naturalness(rules: Rules, p: &Placement, mover: Option<char>, last: Option<(u8, u8)>) -> Option<f32> {
     let n = |c: char| p.iter().filter(|&&x| x == c).count();
     let unknown = n('?');
     let (wk, bk) = (n('K'), n('k'));
-    if wk > 1 || bk > 1 || ((wk == 0 || bk == 0) && unknown == 0) {
+    // (With unreadable squares a king may simply not have been seen.)
+    let kings = |c: Color, n: usize| rules.kings_ok(c, n) || (n == 0 && unknown > 0);
+    if !kings(Color::White, wk) || !kings(Color::Black, bk) {
         return None;
     }
     let white = p.iter().filter(|c| c.is_ascii_uppercase()).count();
     let black = p.iter().filter(|c| c.is_ascii_lowercase()).count();
-    if white > 16 || black > 16 || n('P') > 8 || n('p') > 8 {
+    let (wl, bl) = (rules.limits(Color::White), rules.limits(Color::Black));
+    if white > wl.0 || black > bl.0 || n('P') > wl.1 || n('p') > bl.1 {
         return None;
     }
-    // Pawns never stand on the first or last rank.
-    if (0..8).any(|f| matches!(p[f], 'P' | 'p') || matches!(p[56 + f], 'P' | 'p')) {
+    // Pawns never stand on the first or last rank (the Horde starts on its first).
+    let home = rules == Rules::Horde;
+    if (0..8).any(|f| matches!(p[f], 'P' | 'p') || p[56 + f] == 'p' || (p[56 + f] == 'P' && !home)) {
         return None;
     }
     // Legal for the side that is (or may be) to move. The colour that just moved is not to move.
@@ -223,7 +223,9 @@ fn naturalness(p: &Placement, mover: Option<char>, last: Option<(u8, u8)>) -> Op
         Some('b') => &['w'],
         _ => &['w', 'b'],
     };
-    if wk == 1 && bk == 1 && !legal_for(p, allowed) {
+    // (Kings may touch or stand attacked in Atomic and Giveaway.)
+    let checks_matter = !matches!(rules, Rules::Atomic | Rules::Giveaway);
+    if wk == 1 && bk == 1 && checks_matter && !legal_for(p, allowed) {
         return None;
     }
     // The last move must be something that piece can do (a pawn only goes forward).
@@ -277,12 +279,22 @@ pub fn structural_orientation(
     mover_hint: Option<char>,
     last_move: Option<(u8, u8)>,
 ) -> Structural {
+    structural_orientation_for(Rules::Chess, placement, mover_hint, last_move)
+}
+
+/// [`structural_orientation`] for a game played under `rules`.
+pub fn structural_orientation_for(
+    rules: Rules,
+    placement: &Placement,
+    mover_hint: Option<char>,
+    last_move: Option<(u8, u8)>,
+) -> Structural {
     if placement.iter().filter(|&&c| c == '?').count() > MAX_UNKNOWN {
         return Structural::Unreadable;
     }
-    let as_white = naturalness(placement, mover_hint, last_move);
+    let as_white = naturalness(rules, placement, mover_hint, last_move);
     let flipped_last = last_move.map(|(a, b)| (63 - a, 63 - b));
-    let as_black = naturalness(&rotated(placement), mover_hint, flipped_last);
+    let as_black = naturalness(rules, &rotated(placement), mover_hint, flipped_last);
     match (as_white, as_black) {
         (None, None) => Structural::Unreadable,
         (Some(_), None) => Structural::Decided(Orientation::White),
@@ -323,6 +335,8 @@ pub struct OrientationUpdate {
 /// the frame handed to [`update`](OrientationResolver::update).
 #[derive(Debug, Clone)]
 pub struct OrientationResolver {
+    /// What counts as a possible position depends on the game being played.
+    rules: Rules,
     mode: OrientationMode,
     current: Option<(Orientation, OrientationSource)>,
     since_check: u32,
@@ -340,6 +354,7 @@ pub struct OrientationResolver {
 impl OrientationResolver {
     pub fn new(mode: OrientationMode) -> Self {
         OrientationResolver {
+            rules: Rules::Chess,
             mode,
             current: mode.fixed().map(|o| (o, OrientationSource::Manual)),
             since_check: 0,
@@ -491,7 +506,8 @@ impl OrientationResolver {
                 let reading = rec.read(frame, rect, Orientation::White);
                 let unknown = reading.placement.iter().filter(|&&c| c == '?').count();
                 if reading.confidence >= MIN_CONFIDENCE && unknown <= MAX_UNKNOWN {
-                    match structural_orientation(
+                    match structural_orientation_for(
+                        self.rules,
                         &reading.placement,
                         reading.mover_hint,
                         reading.last_move_squares,
@@ -579,28 +595,28 @@ pub struct PipelineOutput {
 pub struct BoardPipeline {
     pub resolver: OrientationResolver,
     pub tracker: PositionTracker,
-    variant: Variant,
+    rules: Rules,
 }
 
 impl BoardPipeline {
     pub fn new(mode: OrientationMode) -> Self {
-        Self::with_variant(mode, Variant::Chess)
+        Self::with_variant(mode, Rules::Chess)
     }
 
-    /// A pipeline for `variant` (Crazyhouse also reads the pockets beside the board).
-    pub fn with_variant(mode: OrientationMode, variant: Variant) -> Self {
-        let mut tracker = PositionTracker::with_variant(variant);
+    /// A pipeline for a game under `rules` (Crazyhouse and Bughouse also read the pockets beside the board).
+    pub fn with_variant(mode: OrientationMode, rules: Rules) -> Self {
+        let mut tracker = PositionTracker::with_variant(rules);
         tracker.lock_orientation(true);
         BoardPipeline {
-            resolver: OrientationResolver::new(mode),
+            resolver: OrientationResolver { rules, ..OrientationResolver::new(mode) },
             tracker,
-            variant,
+            rules,
         }
     }
 
     /// Restart tracking (keeps the orientation decision unless `forget`).
     pub fn reset_tracker(&mut self) {
-        self.tracker = PositionTracker::with_variant(self.variant);
+        self.tracker = PositionTracker::with_variant(self.rules);
         self.tracker.lock_orientation(true);
     }
 
@@ -643,7 +659,7 @@ impl BoardPipeline {
             return out;
         }
         let reading = recognizer.read(frame, rect, o);
-        if self.variant == Variant::Crazyhouse {
+        if self.rules.has_pockets() {
             let pockets = crate::pocket::read_pockets(frame, rect, o, recognizer);
             self.tracker.set_pocket_hint(pockets);
         }

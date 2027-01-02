@@ -33,8 +33,7 @@ export const DEFAULT_SETTINGS: Settings = {
   version: 1,
   acceptedFairPlay: false,
   site: 'chessCom',
-  crazyhouse: false,
-  fourPlayer: false,
+  gameMode: 'normal',
   customBoard: { enabled: false, x: 0.25, y: 0.1, size: 0.5 },
   arrows: {
     show: true, count: 3, style: 'classic', curveKnightMoves: true,

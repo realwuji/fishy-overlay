@@ -1237,6 +1237,7 @@ dependencies = [
 name = "fishy-vision"
 version = "0.1.0"
 dependencies = [
+ "fishy-engine",
  "image",
  "objc2-core-foundation",
  "objc2-core-graphics",
