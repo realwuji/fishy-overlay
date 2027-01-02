@@ -14,6 +14,7 @@ mod fourp_shapes;
 pub mod pocket;
 pub mod recognize;
 pub mod tracker;
+pub mod trapdoor;
 
 pub use capture::*;
 /// Rules in play (normal chess or one of the fun modes).
@@ -24,6 +25,7 @@ pub use orient::*;
 pub use pocket::{PocketIcon, pocket_letters, read_icons, read_pockets};
 pub use recognize::*;
 pub use tracker::*;
+pub use trapdoor::{TrapSigns, detect_dropped_board, read_trap_signs};
 
 #[cfg(test)]
 mod orient_tests;

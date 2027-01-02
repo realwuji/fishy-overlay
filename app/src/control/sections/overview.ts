@@ -322,7 +322,7 @@ const MODES: { value: GameMode; label: string; note: string; sites: Site[] }[] =
   { value: 'horde', label: 'Horde', note: 'White’s 36 pawns against a normal army.', sites: ['chessCom', 'lichess'] },
   { value: 'kingOfTheHill', label: 'King of the Hill', note: 'Bringing the king to the centre also wins.', sites: ['chessCom', 'lichess'] },
   { value: 'threeCheck', label: 'Three-check', note: 'Checks are counted from the moves, so start the session before the first check.', sites: ['chessCom', 'lichess'] },
-  { value: 'trapDoor', label: 'Trap Door', note: 'The outer squares drop after Black’s 12th move. Start the session at move 1, so that Fishy knows when.', sites: ['chessCom'] },
+  { value: 'trapDoor', label: 'Trap Door', note: 'The outer squares drop after Black’s 12th move. Fishy reads the “moves left” counter beside the board, so you can join at any move.', sites: ['chessCom'] },
   { value: 'fourPlayer', label: '4 Player Chess', note: 'Free-for-all on the 14×14 board. A quick search of its own, so weaker than Stockfish.', sites: ['chessCom'] },
 ];
 

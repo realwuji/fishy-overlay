@@ -663,6 +663,9 @@ impl BoardPipeline {
             let pockets = crate::pocket::read_pockets(frame, rect, o, recognizer);
             self.tracker.set_pocket_hint(pockets);
         }
+        if self.rules == Rules::TrapDoor {
+            self.tracker.set_trap_signs(crate::trapdoor::read_trap_signs(frame, rect));
+        }
         let mut tracked = self.tracker.update(&reading);
         // The decision is the authority: the tracker's own orientation may lag it by a few frames.
         tracked.orientation = o;

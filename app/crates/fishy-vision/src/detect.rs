@@ -155,7 +155,7 @@ fn priors_for(site: Site) -> Vec<&'static Prior> {
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn d2(a: Rgb, b: Rgb) -> f32 {
+pub(crate) fn d2(a: Rgb, b: Rgb) -> f32 {
     let (x, y, z) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     x * x + y * y + z * z
 }
@@ -639,7 +639,7 @@ fn px(frame: &Frame, x: i32, y: i32) -> Rgb {
 }
 
 /// Mean of a `(2r+1)` square patch around (x, y); None if the point is outside the frame.
-fn patch(frame: &Frame, x: f32, y: f32, r: i32) -> Option<Rgb> {
+pub(crate) fn patch(frame: &Frame, x: f32, y: f32, r: i32) -> Option<Rgb> {
     let (xi, yi) = (x.round() as i32, y.round() as i32);
     if xi < 1 || yi < 1 || xi >= frame.width as i32 - 1 || yi >= frame.height as i32 - 1 {
         return None;
@@ -1119,6 +1119,11 @@ pub fn verify_board(frame: &Frame, rect: &BoardRect, _site: Site) -> bool {
 /// Is the board's middle (the 6 x 6 squares inside the outer ring) still at `rect`? For Trap Door
 /// chess, whose ring drops out of the board: what is left no longer passes [`verify_board`].
 pub fn verify_inner_board(frame: &Frame, rect: &BoardRect) -> bool {
+    inner_colours(frame, rect).is_some()
+}
+
+/// Light and dark colour and their tolerance, when the 6 x 6 middle looks like a board.
+pub(crate) fn inner_colours(frame: &Frame, rect: &BoardRect) -> Option<(Rgb, Rgb, f32)> {
     let s = rect.size / 8.0;
     if frame.rgba.len() < (frame.width * frame.height * 4) as usize
         || rect.size < MIN_BOARD
@@ -1127,7 +1132,7 @@ pub fn verify_inner_board(frame: &Frame, rect: &BoardRect) -> bool {
         || rect.x + rect.size > frame.width as f32 + 1.0
         || rect.y + rect.size > frame.height as f32 + 1.0
     {
-        return false;
+        return None;
     }
     let mut samples: [Vec<Rgb>; 2] = [Vec::new(), Vec::new()];
     for r in 1..7usize {
@@ -1143,12 +1148,12 @@ pub fn verify_inner_board(frame: &Frame, rect: &BoardRect) -> bool {
     let (light, dark) = (median_rgb(&samples[0]), median_rgb(&samples[1]));
     let sep = d2(light, dark).sqrt();
     if sep < 30.0 || luma(light) <= luma(dark) {
-        return false;
+        return None;
     }
     let tol = (0.3 * sep).clamp(14.0, 42.0);
     let fit = |v: &[Rgb], c: Rgb| v.iter().filter(|p| d2(**p, c) <= tol * tol).count();
     let (hit, all) = (fit(&samples[0], light) + fit(&samples[1], dark), samples[0].len() + samples[1].len());
-    all >= 100 && hit * 10 >= all * 7
+    (all >= 100 && hit * 10 >= all * 7).then_some((light, dark, tol))
 }
 
 #[doc(hidden)]

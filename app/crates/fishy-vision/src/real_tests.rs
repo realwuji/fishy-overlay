@@ -413,3 +413,104 @@ fn trap_door_marble_board_is_found_and_read() {
     assert_eq!(text(&r.placement), text(&want));
     assert_eq!(r.mover_hint, Some('w'), "the blue highlight shows White moved");
 }
+
+// A real Trap Door game (watched), at every state of the countdown and after the drop.
+fn trap_door_shot(name: &str) -> Option<Frame> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/local/trapdoor-{name}.png"));
+    let Ok(img) = image::open(&path) else {
+        eprintln!("SKIP: {} is absent", path.display());
+        return None;
+    };
+    Some(frame_of(&img.to_rgba8()))
+}
+
+fn shrunk(f: &Frame, k: f32) -> Frame {
+    let img = RgbaImage::from_raw(f.width, f.height, f.rgba.clone()).unwrap();
+    let (w, h) = ((f.width as f32 * k) as u32, (f.height as f32 * k) as u32);
+    frame_of(&imageops::resize(&img, w, h, imageops::FilterType::Triangle))
+}
+
+#[test]
+fn trap_door_countdown_is_read() {
+    let shots = [
+        ("12", 12), ("11", 11), ("11big", 11), ("10", 10), ("9", 9), ("8", 8), ("7", 7), ("6", 6), ("5", 5), ("5b", 5),
+        ("4", 4), ("3", 3), ("2", 2), ("1", 1), ("0", 0),
+    ];
+    let mut wrong = Vec::new();
+    for (name, left) in shots {
+        let Some(full) = trap_door_shot(name) else { return };
+        for k in [1.0, 0.8, 1.4] {
+            let f = shrunk(&full, k);
+            let rect = detect_board(&f, Site::ChessCom).unwrap_or_else(|| panic!("{name} x{k}: no board"));
+            let got = read_trap_signs(&f, &rect);
+            if got != (TrapSigns { moves_left: Some(left), ring: Some(true) }) {
+                wrong.push(format!("{name} x{k} {rect:?}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn trap_door_game_joined_late_is_followed_through_the_drop() {
+    let Some(first) = trap_door_shot("3") else { return };
+    let rect = detect_board(&first, Site::ChessCom).unwrap();
+    let t = Templates::builtin_set(Site::ChessCom, "trap door").unwrap();
+    let rec = Recognizer::new(&t).unwrap();
+    let mut pipe = BoardPipeline::with_variant(OrientationMode::Auto, GameVariant::TrapDoor);
+    let steps = [
+        ("3", "r2q3r/ppp1kppp/2n2n2/2p1p3/2b1P3/2NP1N2/PPPKQPPP/R6R w - - 0 10"),
+        ("2", "r2q3r/ppp1kppp/2n2n2/2pbp3/4P3/3P1N2/PPPKQPPP/R6R w - - 0 11"),
+        ("1", "r6r/ppp1kppp/2n2n2/2pqp3/8/3P1N2/PPPKQPPP/R6R w - - 0 12"),
+        ("0", "r6r/ppp1kppp/2n2n2/2pqp3/2P5/3P1N2/PP1KQPPP/R6R b - - 0 12"),
+        ("drop", "8/1pp1kpp1/2nq1n2/2p1p3/2P5/3P1N2/1P1KQPP1/8 w - - 1 13"),
+        ("late2", "8/1ppnkpp1/2nq4/2p1p3/2P5/2KP1N2/1P2QPP1/8 w - - 3 14"),
+    ];
+    for (i, (name, want)) in steps.into_iter().enumerate() {
+        let f = trap_door_shot(name).unwrap();
+        assert!(verify_board(&f, &rect, Site::ChessCom) || verify_inner_board(&f, &rect), "{name}: board kept");
+        let mut last = None;
+        for k in 0..8 {
+            last = pipe.process(&rec, &f, &rect, Site::ChessCom, i == 0 && k == 0).tracked.fen;
+        }
+        let pick = |s: &str| s.split(' ').enumerate().filter(|(i, _)| [0, 1, 5].contains(i)).map(|(_, x)| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(last.as_deref().map(pick), Some(pick(want)), "{name}");
+    }
+}
+
+#[test]
+fn trap_door_board_is_found_after_the_drop() {
+    let Some(before) = trap_door_shot("0") else { return };
+    let want = detect_board(&before, Site::ChessCom).unwrap();
+    for name in ["drop", "late", "late2"] {
+        let f = trap_door_shot(name).unwrap();
+        assert_eq!(read_trap_signs(&f, &want), TrapSigns { moves_left: None, ring: Some(false) }, "{name}");
+        for k in [1.0, 0.75, 1.5, 2.3] {
+            let small = shrunk(&f, k);
+            let t0 = std::time::Instant::now();
+            assert_eq!(detect_board(&small, Site::ChessCom), None, "{name}");
+            let r = detect_dropped_board(&small).unwrap_or_else(|| panic!("{name} x{k}: not found"));
+            eprintln!("{name} x{k}: {:?}", t0.elapsed());
+            let off = (r.x / k - want.x).abs().max((r.y / k - want.y).abs()).max((r.size / k - want.size).abs());
+            assert!(off < 3.0, "{name} x{k}: {r:?} instead of {want:?}");
+        }
+    }
+    // Before the drop there is nothing for it to find.
+    assert_eq!(detect_dropped_board(&before), None);
+    // Joined only now: read, oriented and followed.
+    let rec = Recognizer::new(&Templates::builtin_set(Site::ChessCom, "trap door").unwrap()).unwrap();
+    let mut pipe = BoardPipeline::with_variant(OrientationMode::Auto, GameVariant::TrapDoor);
+    for (name, want) in [
+        ("drop", "8/1pp1kpp1/2nq1n2/2p1p3/2P5/3P1N2/1P1KQPP1/8 w"),
+        ("late2", "8/1ppnkpp1/2nq4/2p1p3/2P5/2KP1N2/1P2QPP1/8 w"),
+    ] {
+        let f = trap_door_shot(name).unwrap();
+        let r = detect_dropped_board(&f).unwrap();
+        let mut fen = None;
+        for k in 0..12 {
+            fen = pipe.process(&rec, &f, &r, Site::ChessCom, k == 0).tracked.fen;
+        }
+        assert!(fen.as_deref().is_some_and(|x| x.starts_with(want)), "{name}: {fen:?}");
+        assert!(GameVariant::TrapDoor.dropped(&GameVariant::TrapDoor.parse(&fen.unwrap()).unwrap()));
+    }
+}

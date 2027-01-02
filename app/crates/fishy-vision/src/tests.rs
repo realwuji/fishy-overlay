@@ -1174,6 +1174,37 @@ mod fun_modes {
     }
 
     #[test]
+    fn the_trap_door_countdown_corrects_the_move_number() {
+        use crate::TrapSigns;
+        let r = Rules::TrapDoor;
+        // Few men have left home, so on its own this looks like an early move; really it is Black's 12th.
+        let mut pos = r.parse("rnbq1b1r/ppppkppp/5n2/4p3/4P3/5N2/PPPPKPPP/RNBQ1B1R w - - 0 12").unwrap();
+        let signs = |left, ring| TrapSigns { moves_left: left, ring: Some(ring) };
+        let run = |t: &mut PositionTracker, pos: &_, s: TrapSigns| {
+            let mut out = None;
+            for _ in 0..4 {
+                t.set_trap_signs(s);
+                out = show(t, placement(pos)).fen;
+            }
+            r.parse(&out.unwrap()).unwrap()
+        };
+        let mut t = PositionTracker::with_variant(r);
+        assert_eq!(run(&mut t, &pos, signs(Some(1), true)).fullmoves().get(), 12);
+        // "Next move": Black's twelfth, then the ring falls.
+        for (uci, s) in [("d2d3", signs(Some(0), true)), ("d7d6", signs(None, false))] {
+            let m = r.find_move(&pos, uci).unwrap();
+            r.play(&mut pos, m);
+            let seen = run(&mut t, &pos, s);
+            assert_eq!((seen.fullmoves(), seen.turn()), (pos.fullmoves(), pos.turn()), "{uci}");
+        }
+        // Joined at "Next move" without knowing whose turn it is: Black's.
+        let mut t = PositionTracker::with_variant(r);
+        let late = r.parse("rnbq1b1r/ppppkppp/5n2/4p3/4P3/5N2/PPPPKPPP/RNBQ1B1R w - - 0 1").unwrap();
+        let seen = run(&mut t, &late, signs(Some(0), true));
+        assert_eq!((seen.fullmoves().get(), seen.turn()), (12, shakmaty::Color::Black));
+    }
+
+    #[test]
     fn bughouse_pockets_come_from_the_screen() {
         let mut t = PositionTracker::with_variant(Rules::Bughouse);
         t.set_pocket_hint(Some("Nqq".into()));

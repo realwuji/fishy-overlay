@@ -30,6 +30,7 @@
 //! queen, the overwhelmingly common choice.
 
 use crate::recognize::{Orientation, Placement, Reading};
+use crate::trapdoor::TrapSigns;
 use serde::{Deserialize, Serialize};
 use fishy_engine::rules::{DROP_MOVE, Rules, on_rim, pockets_of, with_pockets};
 use shakmaty::variant::VariantPosition;
@@ -45,6 +46,8 @@ type Chess = VariantPosition;
 pub const RESYNC_FRAMES: u32 = 6;
 /// Frames of an unexplained placement before the state is reported as `Lost`.
 const LOST_FRAMES: u32 = 3;
+/// Frames the Trap Door countdown and the board must agree with themselves before the move number is corrected.
+const SIGN_FRAMES: u32 = 3;
 /// Readings below this mean confidence are ignored.
 const MIN_CONFIDENCE: f32 = 0.45;
 /// Readings with more `?` squares than this are ignored.
@@ -113,6 +116,9 @@ pub struct PositionTracker {
     /// Pocket contents read from the screen (FEN pocket letters, e.g. "Qpp"), used only when a
     /// position has to be adopted from the picture alone.
     pocket_hint: Option<String>,
+    /// Trap Door: countdown and outer ring as last seen, and for how many frames.
+    signs: TrapSigns,
+    signs_count: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -398,6 +404,8 @@ impl PositionTracker {
             orientation_locked: false,
             rules: Rules::Chess,
             pocket_hint: None,
+            signs: TrapSigns::default(),
+            signs_count: 0,
         }
     }
 
@@ -410,6 +418,55 @@ impl PositionTracker {
     /// `None` clears it. Only used to adopt a position without a move history.
     pub fn set_pocket_hint(&mut self, pockets: Option<String>) {
         self.pocket_hint = pockets;
+    }
+
+    /// Trap Door: what the latest frame shows of the countdown and the outer ring.
+    pub fn set_trap_signs(&mut self, signs: TrapSigns) {
+        if signs == self.signs {
+            self.signs_count = self.signs_count.saturating_add(1);
+        } else {
+            self.signs = signs;
+            self.signs_count = 1;
+        }
+    }
+
+    /// Trap Door: the countdown beside the board says which move it is, so the drop is expected
+    /// at the right time even in a game joined midway.
+    fn sync_move_number(&mut self, p: &Placement) {
+        let (Some(left @ 0..=12), true) = (self.signs.moves_left, self.signs_count >= SIGN_FRAMES) else { return };
+        if self.rules != Rules::TrapDoor
+            || self.signs.ring != Some(true)
+            || self.state != TrackState::Tracking
+            || self.pending_count < SIGN_FRAMES
+        {
+            return;
+        }
+        let Some(cur) = self.current().filter(|e| compatible(&e.placement, p)) else { return };
+        // "Next move" is always Black's twelfth, and before the first move it is White's turn.
+        let turn = match left {
+            0 => Color::Black,
+            12 => Color::White,
+            _ => cur.pos.turn(),
+        };
+        let number = if turn == Color::White { DROP_MOVE - left } else { DROP_MOVE - 1 - left };
+        let old = cur.pos.fullmoves().get();
+        if number == old && turn == cur.pos.turn() {
+            return;
+        }
+        let Some(fixed) = self.rules.renumbered(&cur.pos, number, turn) else { return };
+        // The other positions of the game are off by as much.
+        let (rules, cursor) = (self.rules, self.cursor);
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if i == cursor {
+                e.pos = fixed.clone();
+            } else if !rules.dropped(&e.pos)
+                && let Some(n) = (e.pos.fullmoves().get() + number).checked_sub(old)
+                && let Some(pos) = rules.renumbered(&e.pos, n.min(DROP_MOVE - 1), e.pos.turn())
+            {
+                e.pos = pos;
+            }
+        }
+        self.turn_hint = turn;
     }
 
     /// Hand the orientation decision to the caller.
@@ -579,7 +636,7 @@ impl PositionTracker {
 
     /// Trap Door: the ring is gone although the game was joined without knowing the move number.
     fn explain_drop(&mut self, p: &Placement, cur: &Entry) -> bool {
-        if self.rules != Rules::TrapDoor || self.rules.dropped(&cur.pos) || !ring_empty(p) || ring_empty(&cur.placement) {
+        if self.rules != Rules::TrapDoor || self.signs.ring == Some(true) || self.rules.dropped(&cur.pos) || !ring_empty(p) || ring_empty(&cur.placement) {
             return false;
         }
         let mut level = vec![(cur.pos.clone(), cur.last_move.clone())];
@@ -615,13 +672,16 @@ impl PositionTracker {
             return false;
         }
         let ring = || (0..64).filter(|&i| on_rim(square_of(i)));
+        let no_men = || ring().all(|i| !p[i].is_ascii_alphabetic());
         let gone = match self.current() {
+            _ if self.signs.ring == Some(false) => true,
+            _ if self.signs.ring == Some(true) => false,
             Some(e) if self.rules.dropped(&e.pos) => {
                 // (A new game puts the whole ring back.)
                 ring().filter(|&i| p[i].is_ascii_alphabetic()).count() < 12
             }
-            Some(e) => ring().filter(|&i| e.placement[i] != '.' && e.placement[i] != p[i]).count() >= 3 || ring().all(|i| !p[i].is_ascii_alphabetic()),
-            None => ring().all(|i| !p[i].is_ascii_alphabetic()),
+            Some(e) => ring().filter(|&i| e.placement[i] != '.' && e.placement[i] != p[i]).count() >= 3 || no_men(),
+            None => no_men(),
         };
         if gone {
             for i in ring() {
@@ -810,6 +870,7 @@ impl PositionTracker {
         }
         if self.pending_count >= 2 {
             self.process_stable(&placement);
+            self.sync_move_number(&placement);
         }
         self.sync_pockets();
         self.snapshot()

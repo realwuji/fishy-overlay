@@ -174,6 +174,17 @@ impl Rules {
         from_setup(Variant::Chess, setup).unwrap_or_else(|_| pos.clone())
     }
 
+    /// `pos` as move `number` with `turn` to move (the men stay where they are).
+    pub fn renumbered(self, pos: &VariantPosition, number: u32, turn: Color) -> Option<VariantPosition> {
+        let mut setup = pos.to_setup(EnPassantMode::Always);
+        setup.fullmoves = NonZeroU32::new(number)?;
+        if setup.turn != turn {
+            setup.turn = turn;
+            setup.ep_square = None;
+        }
+        from_setup(self.variant(), setup).ok()
+    }
+
     pub fn legal_moves(self, pos: &VariantPosition) -> Vec<Move> {
         let all = pos.legal_moves();
         if !self.dropped(pos) {

@@ -991,7 +991,9 @@ impl Worker {
             && (force_detect || self.last_detect.is_none_or(|t| t.elapsed() >= DETECT_RETRY))
         {
             self.last_detect = Some(Instant::now());
-            self.rect = detect_board(frame, site);
+            // Trap Door, started (or moved) after the drop: only 6 x 6 squares are left.
+            let dropped = (variant_of(&self.cfg) == GameVariant::TrapDoor).then(|| fishy_vision::detect_dropped_board(frame)).flatten();
+            self.rect = dropped.or_else(|| detect_board(frame, site));
             redetected = self.rect.is_some();
         }
         let Some(rect) = self.rect else {
