@@ -11,7 +11,7 @@ import { h, icon, isMac, spinner } from '../dom';
 import { checkFen } from '../sanitize';
 import { edit, getSettings, settingsSaved } from '../store';
 import { at, button, hotkeyInput, keycaps, reg, segmented, slider, toggle, type Bind } from '../ui/controls';
-import { callout, card, field, sectionShell } from '../ui/layout';
+import { callout, card, foldCard, field, sectionShell } from '../ui/layout';
 import { openFairPlay, openModeConsent } from '../ui/modal';
 import { navigate } from '../nav';
 
@@ -201,17 +201,25 @@ function statusCard(): HTMLElement {
     const starting = startingStore.get() || (s.running && phase === 'startingEngine');
     const loading = s.running && phase !== 'ready' && phase !== 'idle';
     pill.className = `pill ${s.running ? (loading ? 'busy' : 'live') : starting ? 'busy' : 'idle'}`;
+    pill.hidden = loading || starting; // the headline says the same
     pill.replaceChildren(loading || starting ? spinner(12) : h('span', { class: 'dot' }), starting ? 'Starting' : loading ? 'Getting ready' : s.running ? 'Running' : 'Stopped');
     const mode = starting || loading ? 'busy' : s.running ? 'live' : 'idle';
     orb.dataset.state = mode;
     hero.dataset.state = mode;
     title.textContent = starting ? 'Starting up' : loading ? 'Getting ready' : s.running ? 'Watching your game' : 'Ready when you are';
     msg.textContent = s.message ?? (starting ? phaseMessage('startingEngine') : s.running ? phaseMessage(phase) : phaseMessage('idle'));
+    const { site, gameMode, customBoard } = getSettings();
+    const funMode = activeMode();
     chips.replaceChildren(
-      h('span', { class: `chip ${s.permission ? 'ok' : 'warn'}` }, s.permission ? 'Screen access granted' : 'Needs screen recording permission'),
-      h('span', { class: 'chip' }, s.running ? `${s.captureFps || getSettings().capture.fps} fps` : `${getSettings().capture.fps} fps when running`),
-      h('span', { class: `chip ${!b.geometry ? '' : b.state === 'tracking' ? 'ok' : b.state === 'lost' ? 'warn' : ''}` },
-        !b.geometry ? 'No board yet' : b.state === 'tracking' ? 'Board tracked' : b.state === 'lost' ? 'Board lost' : 'Board found'));
+      h('span', { class: 'chip' }, SITE_TILES.find((x) => x.value === site)?.label ?? 'Any board'),
+      ...(funMode ? [h('span', { class: 'chip ok' }, funMode.label)] : []),
+      ...(customBoard.enabled && gameMode !== 'fourPlayer' ? [h('span', { class: 'chip ok' }, 'Marked board')] : []),
+      ...(s.running ? [
+        h('span', { class: 'chip' }, `${s.captureFps || getSettings().capture.fps} fps`),
+        h('span', { class: `chip ${!b.geometry ? '' : b.state === 'tracking' ? 'ok' : b.state === 'lost' ? 'warn' : ''}` },
+          !b.geometry ? 'No board yet' : b.state === 'tracking' ? 'Board tracked' : b.state === 'lost' ? 'Board lost' : 'Board found'),
+      ] : []));
+    steps.hidden = !s.running && !startingStore.get(); // the start-up steps mean nothing until a session starts
     const t = trackingInfo(s.running);
     state.className = `state-row ${t.tone}`;
     state.hidden = !s.running; // idle: the headline already says what to do
@@ -227,9 +235,9 @@ function statusCard(): HTMLElement {
   const hero = card({ cls: 'hero' },
     h('div', { class: 'hero-row' },
       orb,
-      h('div', { class: 'hero-text' }, h('div', { class: 'hero-top' }, title, pill), msg),
-      h('div', { class: 'hero-cta' }, startBtn)),
-    chips, steps, state, hint);
+      h('div', { class: 'hero-text' }, h('div', { class: 'hero-top' }, title, pill), msg)),
+    h('div', { class: 'hero-cta' }, startBtn, chips),
+    steps, state, hint);
   reg(render);
   statusStore.subscribe(render);
   boardStore.subscribe(render);
@@ -259,7 +267,7 @@ function calibrateCard(): HTMLElement {
   const prefill = h('button', {
     type: 'button', class: 'btn sm ghost', title: "Fill in what Fishy currently reads. Fix any wrong pieces before pressing Calibrate from this position.",
     onclick: () => { const fen = boardStore.get().fen; if (fen) { input.value = fen; msg.textContent = ''; input.focus(); } },
-  }, "Use Fishy's reading (fix any wrong pieces)");
+  }, "Use Fishy's reading");
   const step = (n: number, title: string, body: string) => h('li', { class: 'step' }, h('span', { class: 'step-n' }, String(n)), h('div', null, h('strong', null, title), h('p', { class: 'help' }, body)));
 
   const boardLine = h('p', { class: 'board-line' });
@@ -272,35 +280,32 @@ function calibrateCard(): HTMLElement {
   };
   boardStore.subscribe(render); render();
 
-  return card({ title: 'Board and pieces', desc: 'Fishy already knows the default chess.com and Lichess pieces. Any other piece set needs one calibration: from the starting position, or from any position you can type in.' },
+  return foldCard({ title: 'Pieces not recognised?', desc: 'Teach Fishy another piece set, or start from a position you paste in.', autoOpen: () => statusStore.get().running && !!boardStore.get().geometry && !boardStore.get().calibrated },
     h('ol', { class: 'steps' },
-      step(1, 'Show the whole board', 'Open a game, analysis board or puzzle, then press Start session. Keep the board fully visible and unobstructed.'),
-      step(2, 'Default pieces: nothing to do', 'Fishy recognises the default chess.com and Lichess pieces built in, so it works from any position, even a game already in progress.'),
-      step(3, 'Other set, game not started: press Calibrate', 'Put the starting position on screen (all 32 pieces home, no arrows over them) and press Calibrate. Fishy learns your piece set from it.'),
-      step(4, 'Other set, game in progress: calibrate from the position', 'Paste the current FEN below and press Calibrate from this position. Keep arrows and highlights off the pieces.')),
+      step(1, 'Show the whole board', 'Start a session and keep the board fully visible. The usual chess.com and Lichess pieces then work by themselves, even mid-game.'),
+      step(2, 'New game: press Calibrate', 'With all 32 pieces at home and no arrows over them, Fishy learns your piece set from the screen.'),
+      step(3, 'Game in progress: use its FEN', 'Paste the position below and press Calibrate from this position.')),
     h('div', { class: 'btn-row' },
-      button('Calibrate (starting position on screen)', () => { void calibrate(); }, { cls: 'primary lg', icon: 'target' }),
-      button('Re-detect board', () => { void redetect(); }, { cls: 'lg', icon: 'refresh', title: 'Find the board again, for example after moving or resizing the window' })),
+      button('Calibrate', () => { void calibrate(); }, { cls: 'primary', icon: 'target', title: 'Learn the pieces from the starting position on screen' }),
+      button('Re-detect board', () => { void redetect(); }, { icon: 'refresh', title: 'Find the board again, for example after moving or resizing the window' })),
     boardLine,
     h('div', { class: 'divider' }),
-    field('Current position (FEN)', 'Joining a game in progress? Paste its FEN. Calibrate from this position learns your piece set from the screen and starts tracking from it; Resume only starts tracking and needs pieces Fishy already knows.',
-      h('div', { class: 'fen-row' }, input,
+    field('Current position (FEN)', 'Calibrate from this position learns the pieces on screen and starts tracking. Resume only starts tracking, for pieces Fishy already knows.',
+      h('div', { class: 'fen-row' }, input, h('div', { class: 'btn-row' },
         button('Calibrate from this position', learn, { cls: 'sm primary', title: 'Learn the pieces from the board on screen, using this FEN as the answer' }),
         button('Resume', go, { cls: 'sm', title: 'Start tracking from this FEN with the pieces Fishy already knows' }),
-        button('Use start', () => { input.value = START_FEN; msg.textContent = ''; }, { cls: 'sm ghost', title: 'Fill in the standard starting position' })),
+        button('Use start', () => { input.value = START_FEN; msg.textContent = ''; }, { cls: 'sm ghost', title: 'Fill in the standard starting position' }),
+        prefill)),
       { stack: true }),
-    prefill,
     msg,
-    h('div', { class: 'btn-row' },
+    h('div', { class: 'btn-row fold-foot' },
       button('Reset to built-in pieces', () => { void resetPieces(); }, { cls: 'sm ghost', title: 'Forget your saved calibration for this site, for example after a mistyped FEN' })));
 }
 
 /** Start, asking first when the fun mode in use has not been confirmed (set by an older version or an import). */
 export function startOrAsk(): void {
-  const { site, gameMode, modeConsent, customBoard } = getSettings();
-  const mode = MODES.find((m) => m.value === gameMode && m.sites.includes(site));
-  const used = mode && (!customBoard.enabled || mode.value === 'fourPlayer');
-  if (!used || modeConsent) { void settingsSaved().then(startSession); return; }
+  const mode = activeMode();
+  if (!mode || getSettings().modeConsent) { void settingsSaved().then(startSession); return; }
   openModeConsent(mode.label, () => {
     edit((d) => { d.modeConsent = true; });
     void settingsSaved().then(startSession);
@@ -321,31 +326,49 @@ const MODES: { value: GameMode; label: string; note: string; sites: Site[] }[] =
   { value: 'fourPlayer', label: '4 Player Chess', note: 'Free-for-all on the 14×14 board. A quick search of its own, so weaker than Stockfish.', sites: ['chessCom'] },
 ];
 
+/** The fun mode in use, or null for normal chess (also when the site or a marked board rules it out). */
+function activeMode(): (typeof MODES)[number] | null {
+  const { site, gameMode, customBoard } = getSettings();
+  const m = MODES.find((x) => x.value === gameMode && x.sites.includes(site));
+  return m && (!customBoard.enabled || m.value === 'fourPlayer') ? m : null;
+}
+
+/** One button per mode, so every mode can be seen and picked with a single click. */
 function gameModeField(): HTMLElement {
-  let shown: string = 'normal';
-  const sel = h('select', {
-    class: 'select', 'data-ctl': '', 'aria-label': 'Game mode',
-    onchange: () => {
-      const mode = MODES.find((m) => m.value === sel.value) ?? MODES[0];
-      const pick = (modeConsent: boolean) => edit((d) => { d.gameMode = mode.value; d.modeConsent = modeConsent; });
-      if (mode.value === 'normal') { pick(false); return; }
-      sel.value = shown; // stays on the old mode until confirmed
-      openModeConsent(mode.label, () => pick(true));
+  const modesHere = () => MODES.filter((m) => m.sites.length === 0 || m.sites.includes(getSettings().site));
+  const current = () => modesHere().find((m) => m.value === getSettings().gameMode) ?? MODES[0];
+  const choose = (mode: (typeof MODES)[number]) => {
+    if (mode.value === current().value) return;
+    const pick = (modeConsent: boolean) => edit((d) => { d.gameMode = mode.value; d.modeConsent = modeConsent; });
+    if (mode.value === 'normal') pick(false);
+    else openModeConsent(mode.label, () => pick(true));
+  };
+  const btns = MODES.map((m) => h('button', { type: 'button', class: 'mode-btn', role: 'radio', title: m.note, onclick: () => choose(m) }, m.label));
+  const group = h('div', {
+    class: 'mode-grid', role: 'radiogroup', 'data-ctl': '', 'aria-label': 'Game mode',
+    onkeydown: (e: KeyboardEvent) => {
+      // Arrows only move the focus: picking a mode can open a question.
+      const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      const shown = btns.filter((x) => !x.hidden);
+      shown[(shown.indexOf(document.activeElement as HTMLButtonElement) + dir + shown.length) % shown.length]?.focus();
     },
-  });
-  const note = h('p', { class: 'help', style: 'margin-top: 8px' });
+  }, btns);
+  const note = h('p', { class: 'help mode-note' });
   reg(() => {
-    const { site, gameMode, customBoard } = getSettings();
-    const here = MODES.filter((m) => m.sites.length === 0 || m.sites.includes(site));
-    // A mode this site does not have is ignored by the session, so show what is really used.
-    const cur = here.find((m) => m.value === gameMode) ?? here[0];
-    sel.replaceChildren(...here.map((m) => h('option', { value: m.value }, m.label)));
-    sel.value = shown = cur.value;
-    note.textContent = customBoard.enabled && cur.value !== 'normal' && cur.value !== 'fourPlayer'
-      ? 'Custom board mode follows normal chess only. Turn it off to use this mode.' : cur.note;
+    const here = modesHere(), cur = current();
+    btns.forEach((el, i) => {
+      const on = MODES[i] === cur;
+      el.hidden = !here.includes(MODES[i]);
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-checked', String(on));
+      el.tabIndex = on ? 0 : -1;
+    });
+    note.textContent = getSettings().customBoard.enabled && cur.value !== 'normal' && cur.value !== 'fourPlayer'
+      ? 'A marked board follows normal chess only. Turn it off to use this mode.' : cur.note;
   });
-  return field('Game mode', 'Pick the mode you are playing: the rules decide which moves Fishy follows and suggests.',
-    h('div', null, h('div', { class: 'select-wrap' }, sel, icon('next', 14, 'select-caret')), note),
+  return field('Game mode', null, h('div', { class: 'ctl-stack' }, group, note),
     { stack: true, hidden: () => !MODES.some((m) => m.sites.includes(getSettings().site)) });
 }
 
@@ -355,7 +378,7 @@ function customBoardCard(): HTMLElement {
     const c = getSettings().customBoard;
     status.textContent = c.enabled
       ? `Board marked at ${Math.round(c.x * 100)}% across, ${Math.round(c.y * 100)}% down, ${Math.round(c.size * 100)}% wide. Start a session with the pieces in the starting position; Fishy then remembers where every piece goes.`
-      : 'Off. Fishy finds the board by itself.';
+      : 'Nothing marked: Fishy finds the board by itself.';
   };
   reg(render);
   const mark = async () => {
@@ -365,28 +388,32 @@ function customBoardCard(): HTMLElement {
     const a = await markBoard(snap, c.enabled ? { x: c.x, y: c.y, size: c.size } : null);
     if (a) edit((d) => { d.customBoard = { enabled: true, x: a.x, y: a.y, size: a.size }; });
   };
-  return card({ title: 'Custom board', desc: 'For any board Fishy does not recognise: draw a square over the board once. Works from the normal starting position only; Fishy watches which squares change and remembers where the pieces are. Works with any board and piece style.' },
-    field('Custom board mode', 'When on, the marked area is used instead of automatic board finding. Choose White or Black under Capture if the bottom colour is not detected.', toggle(at<boolean>('customBoard.enabled'), { label: 'Use marked board' })),
+  const off = button('Turn off', () => edit((d) => { d.customBoard.enabled = false; }), { cls: 'ghost' });
+  reg(() => { off.hidden = !getSettings().customBoard.enabled; });
+  return foldCard({ title: 'Board not found?', desc: 'Draw a square over any board yourself. Starts from the normal starting position.', autoOpen: () => getSettings().customBoard.enabled },
+    h('p', { class: 'help' }, 'Fishy then watches which squares change and remembers where the pieces are, so any board and piece style works. If it cannot tell which side is at the bottom, choose White or Black under Capture.'),
     h('div', { class: 'btn-row' },
       button('Mark the board on screen', () => { void mark(); }, { cls: 'primary', icon: 'target', title: 'Takes a picture of the capture target and lets you drag a square over the board' }),
-      button('Turn off', () => edit((d) => { d.customBoard.enabled = false; }), { cls: 'ghost' })),
+      off),
     status);
 }
 
 function permissionCard(): HTMLElement {
-  const body = h('div');
+  const body = h('div', { class: 'perm' });
   const render = () => {
     const ok = statusStore.get().permission;
+    root.hidden = ok; // nothing to do once it is granted
     body.replaceChildren(
       callout(ok ? 'ok' : 'warn',
         h('strong', null, ok ? 'Screen recording is allowed.' : 'Fishy cannot see your screen yet.'),
         ' ', ok ? 'Fishy can read the board. Frames never leave memory.' : (isMac() ? 'macOS needs your permission before any app can read the screen. Request it, enable Fishy in System Settings, then restart the app.' : 'Allow screen capture for Fishy, then try again.')),
       h('div', { class: 'btn-row' },
-        button('Request permission', () => { void requestPermission(); }, { cls: 'sm', icon: 'lock', disabled: ok }),
+        button('Allow screen access', () => { void requestPermission(); }, { cls: 'sm primary', icon: 'lock', disabled: ok }),
         button('Open system settings', () => { void openPermissionSettings(); }, { cls: 'sm ghost', icon: 'external' })));
   };
+  const root = card({ cls: 'perm-card' }, body);
   statusStore.subscribe(render); render();
-  return card({ title: 'Screen recording permission' }, body);
+  return root;
 }
 
 function overlayCard(): HTMLElement {
@@ -395,7 +422,7 @@ function overlayCard(): HTMLElement {
   const t1 = toggle(vis, { label: 'Show overlay' }), t2 = toggle(ed, { label: 'Move HUD' });
   overlayStore.subscribe(() => { t1.setAttribute('aria-checked', String(vis.get())); t1.classList.toggle('on', vis.get()); t2.setAttribute('aria-checked', String(ed.get())); t2.classList.toggle('on', ed.get()); });
   return card({ title: 'Overlay' },
-    field('Show overlay', 'Hide or show everything Fishy draws without stopping analysis.', t1),
+    field('Show overlay', 'Hide or show everything Fishy draws. Analysis keeps running.', t1),
     field('Move the HUD', 'Unlock the overlay so you can drag the HUD. Click-through is restored when you turn this off.', t2),
     field('Hide from screen sharing', 'For coaching only. The overlay stays on your screen but is left out of screen shares and recordings, so students see only the board. Never use this to hide engine help from an opponent, arbiter or tournament: that is cheating.', toggle(at<boolean>('screenShare.hideOverlay'), { label: 'Hide from screen sharing' })));
 }
@@ -474,15 +501,15 @@ function siteTiles(): HTMLElement {
 
 export function overviewSection(): HTMLElement {
   return sectionShell(
-    { id: 'overview', title: 'Overview', desc: 'Start a session and point Fishy at your board. Calibrate only for other piece sets.', icon: 'overview' },
+    { id: 'overview', title: 'Overview', desc: 'Pick your board, then start a session.', icon: 'overview' },
+    permissionCard(),
     statusCard(),
     card({ title: 'What to watch' },
-      field('Capture target', inTauri() ? 'Choose the screen or the browser window that shows your board.' : 'Choose the screen or browser window that shows your board. (Preview mode lists sample targets.)', targetSelect(), { stack: true }),
-      field('Site preset', 'Pick where you play. Fishy already knows these boards and pieces; Other works on any board after one calibration.', siteTiles(), { stack: true }),
+      field('Screen or window', inTauri() ? null : 'Preview mode lists sample targets.', targetSelect(), { stack: true }),
+      field('Site', null, siteTiles(), { stack: true }),
       gameModeField()),
-    customBoardCard(),
     calibrateCard(),
-    permissionCard(),
+    customBoardCard(),
     overlayCard(),
     peekCard(),
     hotkeyCard());

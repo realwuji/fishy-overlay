@@ -40,6 +40,25 @@ export function card(o: { title?: string; desc?: string; actions?: Child; cls?: 
     h('div', { class: 'card-body' }, children));
 }
 
+/** A card that stays folded until needed. `autoOpen` unfolds it the moment it becomes relevant. */
+export function foldCard(o: { title: string; desc: string; autoOpen?: () => boolean }, ...children: Child[]): HTMLElement {
+  const body = h('div', { class: 'card-body fold-body' }, children);
+  const root = h('details', { class: 'card fold' },
+    h('summary', { class: 'fold-head' },
+      h('div', null, h('h3', null, o.title), h('p', { class: 'help' }, o.desc)),
+      h('span', { class: 'fold-caret', 'aria-hidden': 'true' }, icon('next', 16))),
+    body);
+  let was = false;
+  if (o.autoOpen) {
+    reg(() => {
+      const now = o.autoOpen!();
+      if (now && !was) root.open = true;
+      was = now;
+    });
+  }
+  return root;
+}
+
 export function callout(kind: 'info' | 'warn' | 'ok', ...children: Child[]): HTMLElement {
   return h('div', { class: `callout ${kind}`, role: kind === 'warn' ? 'note' : undefined },
     icon(kind === 'ok' ? 'check' : kind === 'warn' ? 'warn' : 'info', 18), h('div', null, children));

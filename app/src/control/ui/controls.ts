@@ -148,7 +148,9 @@ export function segmented<T extends string | number | boolean | null>(
     });
     place();
   });
-  new ResizeObserver(place).observe(root);
+  // The labels too: the chosen one turns bolder (wider), and fonts can arrive late.
+  const ro = new ResizeObserver(place);
+  [root, ...btns].forEach((el) => ro.observe(el));
   return root;
 }
 
