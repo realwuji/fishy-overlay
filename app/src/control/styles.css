@@ -652,3 +652,5 @@ body::before {
 .mark-line { position: absolute; background: rgba(34,211,238,.55); pointer-events: none; }
 .mark-line.v { top: 0; bottom: 0; width: 1px; }
 .mark-line.h { left: 0; right: 0; height: 1px; }
+
+.modal-actions { gap: 10px; }

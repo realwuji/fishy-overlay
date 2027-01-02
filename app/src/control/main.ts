@@ -1,6 +1,6 @@
 // Fishy control window entry: shell, routing, theming, wiring.
 import './styles.css';
-import { currentPhase, initBackend, startSession, startingStore, statusStore, stopSession } from './backend';
+import { currentPhase, initBackend, startingStore, statusStore, stopSession } from './backend';
 import { h, icon, spinner } from './dom';
 import { hexToRgb, onColor, partner } from './color';
 import { SECTION_IDS, type SectionId } from './nav';
@@ -12,7 +12,7 @@ import { captureSection } from './sections/capture';
 import { engineSection } from './sections/engine';
 import { evalHudSection } from './sections/evalhud';
 import { labelsSection } from './sections/labels';
-import { overviewSection } from './sections/overview';
+import { overviewSection, startOrAsk } from './sections/overview';
 import { presetsSection } from './sections/presets';
 import { getSettings, initSettings, saveState, subscribeSettings } from './store';
 import { reg } from './ui/controls';
@@ -89,7 +89,7 @@ function build(): void {
 
   const mini = h('button', {
     type: 'button', class: 'btn primary mini',
-    onclick: () => { void (statusStore.get().running ? stopSession() : startSession()); },
+    onclick: () => { if (statusStore.get().running) void stopSession(); else startOrAsk(); },
   });
   const renderMini = () => {
     const run = statusStore.get().running;

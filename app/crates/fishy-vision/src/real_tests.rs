@@ -394,3 +394,22 @@ fn midgame_calibration_on_real_lichess_screenshots() {
         }
     }
 }
+
+/// Trap Door's marble board: dark squares nearly as dark as the page, white pieces on white marble.
+#[test]
+fn trap_door_marble_board_is_found_and_read() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/local/chesscom-trapdoor.png");
+    let Ok(img) = image::open(&path) else {
+        eprintln!("SKIP: {} is absent", path.display());
+        return;
+    };
+    let frame = frame_of(&img.to_rgba8());
+    let rect = detect_board(&frame, Site::ChessCom).expect("board detected");
+    let ranked = rank_builtin_sets(Site::ChessCom, &frame, &rect);
+    assert_eq!(ranked[0].0, "trap door", "{:?}", &ranked[..2]);
+    let t = Templates::builtin_set(Site::ChessCom, "trap door").unwrap();
+    let r = read_board(&frame, &rect, &t, Orientation::White);
+    let want = crate::test_support::placement_from_fen("r3k1nr/1pp2ppp/p1p5/2b1P3/4P1b1/5N2/PPP1KPPP/RNB4R");
+    assert_eq!(text(&r.placement), text(&want));
+    assert_eq!(r.mover_hint, Some('w'), "the blue highlight shows White moved");
+}

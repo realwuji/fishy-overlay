@@ -129,6 +129,7 @@ export function sanitize(raw: unknown): Settings {
     site: oneOf(r.site, SITES, D.site),
     // Files from before the game-mode menu had one switch per mode.
     gameMode: oneOf(r.gameMode ?? (r.fourPlayer === true ? 'fourPlayer' : r.crazyhouse === true ? 'crazyhouse' : undefined), GAME_MODES, D.gameMode),
+    modeConsent: bool(r.modeConsent, D.modeConsent),
     customBoard: (() => {
       const c = (r.customBoard ?? {}) as Record<string, unknown>;
       return { enabled: bool(c.enabled, D.customBoard.enabled), x: num(c.x, 0, 1, D.customBoard.x), y: num(c.y, 0, 1, D.customBoard.y), size: num(c.size, 0.05, 1, D.customBoard.size) };

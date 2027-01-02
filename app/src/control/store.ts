@@ -83,6 +83,15 @@ export function replaceSettings(next: unknown): void {
 
 export function flushSettings(): void { schedule.flush(); }
 
+/** Save pending edits now and resolve once the backend has them (or saving failed). */
+export function settingsSaved(): Promise<void> {
+  schedule.flush();
+  return new Promise((resolve) => {
+    const check = () => (dirty || inFlight) && saveState.get() !== 'error' ? window.setTimeout(check, 15) : resolve();
+    check();
+  });
+}
+
 /** Called on Rust pushes; ignored while local edits are still pending so sliders never jump back. */
 function applyRemote(payload: unknown): void {
   if (dirty || inFlight) return;

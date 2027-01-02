@@ -4,6 +4,7 @@
     "acceptedFairPlay": false,
     "site": "chessCom",
     "gameMode": "normal",
+    "modeConsent": false,
     "customBoard": {
       "enabled": false,
       "x": 0.25,

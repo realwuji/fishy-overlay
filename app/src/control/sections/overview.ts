@@ -9,10 +9,10 @@ import {
 import { markBoard } from '../ui/boardmark';
 import { h, icon, isMac, spinner } from '../dom';
 import { checkFen } from '../sanitize';
-import { edit, getSettings } from '../store';
+import { edit, getSettings, settingsSaved } from '../store';
 import { at, button, hotkeyInput, keycaps, reg, segmented, slider, toggle, type Bind } from '../ui/controls';
 import { callout, card, field, sectionShell } from '../ui/layout';
-import { openFairPlay } from '../ui/modal';
+import { openFairPlay, openModeConsent } from '../ui/modal';
 import { navigate } from '../nav';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -190,7 +190,7 @@ function statusCard(): HTMLElement {
   const title = h('h3', { class: 'status-title' });
   const msg = h('p', { class: 'status-msg' });
   const chips = h('div', { class: 'chips' });
-  const startBtn = h('button', { type: 'button', class: 'btn primary lg', onclick: () => { void (statusStore.get().running ? stopSession() : startSession()); } });
+  const startBtn = h('button', { type: 'button', class: 'btn primary lg', onclick: () => { if (statusStore.get().running) void stopSession(); else startOrAsk(); } });
   const hint = h('p', { class: 'help gate' });
   const state = h('div', { class: 'state-row' });
   const steps = stepper();
@@ -295,6 +295,18 @@ function calibrateCard(): HTMLElement {
       button('Reset to built-in pieces', () => { void resetPieces(); }, { cls: 'sm ghost', title: 'Forget your saved calibration for this site, for example after a mistyped FEN' })));
 }
 
+/** Start, asking first when the fun mode in use has not been confirmed (set by an older version or an import). */
+export function startOrAsk(): void {
+  const { site, gameMode, modeConsent, customBoard } = getSettings();
+  const mode = MODES.find((m) => m.value === gameMode && m.sites.includes(site));
+  const used = mode && (!customBoard.enabled || mode.value === 'fourPlayer');
+  if (!used || modeConsent) { void settingsSaved().then(startSession); return; }
+  openModeConsent(mode.label, () => {
+    edit((d) => { d.modeConsent = true; });
+    void settingsSaved().then(startSession);
+  });
+}
+
 /** Fun modes: what each is called, what Fishy does in it, and where it exists. */
 const MODES: { value: GameMode; label: string; note: string; sites: Site[] }[] = [
   { value: 'normal', label: 'Normal chess', note: 'Also fine for boards with unusual armies, such as seven queens.', sites: [] },
@@ -310,9 +322,16 @@ const MODES: { value: GameMode; label: string; note: string; sites: Site[] }[] =
 ];
 
 function gameModeField(): HTMLElement {
+  let shown: string = 'normal';
   const sel = h('select', {
     class: 'select', 'data-ctl': '', 'aria-label': 'Game mode',
-    onchange: () => edit((d) => { d.gameMode = sel.value as GameMode; }),
+    onchange: () => {
+      const mode = MODES.find((m) => m.value === sel.value) ?? MODES[0];
+      const pick = (modeConsent: boolean) => edit((d) => { d.gameMode = mode.value; d.modeConsent = modeConsent; });
+      if (mode.value === 'normal') { pick(false); return; }
+      sel.value = shown; // stays on the old mode until confirmed
+      openModeConsent(mode.label, () => pick(true));
+    },
   });
   const note = h('p', { class: 'help', style: 'margin-top: 8px' });
   reg(() => {
@@ -321,7 +340,7 @@ function gameModeField(): HTMLElement {
     // A mode this site does not have is ignored by the session, so show what is really used.
     const cur = here.find((m) => m.value === gameMode) ?? here[0];
     sel.replaceChildren(...here.map((m) => h('option', { value: m.value }, m.label)));
-    sel.value = cur.value;
+    sel.value = shown = cur.value;
     note.textContent = customBoard.enabled && cur.value !== 'normal' && cur.value !== 'fourPlayer'
       ? 'Custom board mode follows normal chess only. Turn it off to use this mode.' : cur.note;
   });

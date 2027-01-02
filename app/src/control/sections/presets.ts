@@ -90,7 +90,7 @@ export function presetsSection(): HTMLElement {
     try { raw = JSON.parse(area.value); } catch { toast('That is not valid JSON.', { kind: 'error' }); return; }
     if (!raw || typeof raw !== 'object') { toast('Settings must be a JSON object.', { kind: 'error' }); return; }
     undoable('Settings imported.', () => {
-      const incoming = { ...(raw as Record<string, unknown>), acceptedFairPlay: getSettings().acceptedFairPlay };
+      const incoming = { ...(raw as Record<string, unknown>), acceptedFairPlay: getSettings().acceptedFairPlay, modeConsent: false };
       replaceSettings(deepMerge(getSettings(), incoming));
     });
   };

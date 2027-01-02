@@ -126,6 +126,11 @@ fn four_player(cfg: &Settings) -> bool {
     cfg.game_mode == GameMode::FourPlayer && cfg.site == fishy_vision::Site::ChessCom
 }
 
+/// A fun mode is in use and the user has not confirmed yet that they are not a player in it.
+fn needs_mode_consent(cfg: &Settings) -> bool {
+    !cfg.mode_consent && (variant_of(cfg) != GameVariant::Chess || four_player(cfg))
+}
+
 /// Does Fairy-Stockfish analyse this (plain) FEN? It plays every fun mode, except that Trap Door
 /// only becomes a board it knows once the ring is gone; before that Stockfish (early on) and the
 /// built-in search (near the drop) do.
@@ -1709,6 +1714,9 @@ impl SessionController {
         if !self.settings.get().accepted_fair_play {
             return Err("Please read and accept the fair-play notice before starting a session. Fishy is for study and analysis of positions you are allowed to analyse, never for live rated or competitive games.".to_string());
         }
+        if needs_mode_consent(&self.settings.get()) {
+            return Err("Before using this game mode, confirm that you are not playing a live game against another person: press Start in the Fishy window.".to_string());
+        }
         let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|h| !h.join.is_finished()) {
             drop(slot);
@@ -1985,6 +1993,10 @@ mod tests {
     fn game_modes_follow_the_site_and_reach_the_right_engine() {
         use fishy_vision::Site;
         let mut c = Settings { game_mode: GameMode::Atomic, ..Settings::default() };
+        assert!(needs_mode_consent(&c));
+        assert!(!needs_mode_consent(&Settings { mode_consent: true, ..c.clone() }));
+        assert!(needs_mode_consent(&Settings { game_mode: GameMode::FourPlayer, ..c.clone() }));
+        assert!(!needs_mode_consent(&Settings::default()), "normal chess has the general notice");
         assert_eq!(variant_of(&c), GameVariant::Atomic);
         c.site = Site::Lichess;
         assert_eq!(variant_of(&c), GameVariant::Atomic);

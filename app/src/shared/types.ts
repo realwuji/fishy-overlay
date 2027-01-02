@@ -114,6 +114,8 @@ export interface Settings {
   site: Site;
   /** The game on the board: normal chess or one of the fun modes (modes a site lacks are ignored there). */
   gameMode: GameMode;
+  /** Confirmed for the chosen fun mode: the user is not playing a live game against another person. Asked again for each mode. */
+  modeConsent: boolean;
   /** Custom board mode: the board area the user drew (fractions of the captured picture; size is of its width). */
   customBoard: { enabled: boolean; x: number; y: number; size: number };
   arrows: {

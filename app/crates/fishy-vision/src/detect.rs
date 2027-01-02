@@ -121,6 +121,8 @@ const CHESSCOM_PRIORS: &[Prior] = &[
     prior([235, 235, 232], [50, 104, 75], 30.0),   // tournament
     prior([144, 143, 141], [110, 109, 107], 26.0), // translucent
     prior([188, 161, 125], [118, 85, 60], 40.0),   // walnut
+    // Trap Door's white and black marble: the dark squares are close to the page behind them.
+    prior([221, 222, 225], [45, 45, 46], 24.0),
 ];
 
 /// lichess themes: brown (default), blue, green, ic, pink.

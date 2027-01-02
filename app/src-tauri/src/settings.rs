@@ -215,6 +215,10 @@ pub struct Settings {
     /// Which game is on the board: normal chess or one of the fun modes.
     #[serde(default, deserialize_with = "lenient_mode")]
     pub game_mode: GameMode,
+    /// The user confirmed, for this fun mode, that they are not playing a live game against
+    /// another person. Without it no session starts in a fun mode.
+    #[serde(default)]
+    pub mode_consent: bool,
     /// Custom board mode: the user marks the board area; moves are followed from the start position.
     #[serde(default)]
     pub custom_board: CustomBoardSettings,
@@ -237,6 +241,7 @@ pub fn default_json() -> Value {
         "acceptedFairPlay": false,
         "site": "chessCom",
         "gameMode": "normal",
+        "modeConsent": false,
         "customBoard": { "enabled": false, "x": 0.25, "y": 0.1, "size": 0.5 },
         "arrows": {
             "show": true, "count": 3, "style": "classic", "curveKnightMoves": true,

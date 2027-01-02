@@ -123,6 +123,7 @@ fn bundled(site: Site) -> &'static [Bundled] {
             Site::ChessCom => &[
                 ("default", include_str!("builtin/chesscom.json")),
                 ("heroes", include_str!("builtin/chesscom-heroes.json")),
+                ("trap door", include_str!("builtin/chesscom-trapdoor.json")),
                 ("3d chesskid", include_str!("builtin/chesscom/3d_chesskid.json")),
                 ("3d plastic", include_str!("builtin/chesscom/3d_plastic.json")),
                 ("3d staunton", include_str!("builtin/chesscom/3d_staunton.json")),
