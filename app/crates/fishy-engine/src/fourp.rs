@@ -8,6 +8,8 @@
 //! passant are not generated; a player with no legal move is out (checkmated or stalemated) and
 //! is skipped; a promoted pawn is always a queen; pawns promote on the 11th rank.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub const N: usize = 14;
@@ -302,16 +304,33 @@ impl Position {
     pub fn legal_moves_for(&self, seat: usize) -> Vec<Move> {
         let mut pseudo = Vec::with_capacity(48);
         self.pseudo_moves(seat, &mut pseudo);
-        pseudo
-            .into_iter()
-            .filter(|&m| {
-                let mut p = self.clone();
-                let c = p.cells[m.from as usize];
-                p.cells[m.from as usize] = EMPTY;
-                p.cells[m.to as usize] = c;
-                !p.in_check(seat)
-            })
-            .collect()
+        let mut p = self.clone();
+        let king = piece(seat, KING);
+        let mut ksq = self.king_square(seat);
+        let mut out = Vec::with_capacity(pseudo.len());
+        for m in pseudo {
+            let (f, t) = (m.from as usize, m.to as usize);
+            let (moved, taken) = (p.cells[f], p.cells[t]);
+            p.cells[t] = moved;
+            p.cells[f] = EMPTY;
+            let at = if moved == king { Some(((t % N) as i32, (t / N) as i32)) } else { ksq };
+            let safe = match at {
+                Some((x, y)) => !(0..4).any(|o| o != seat && p.alive_fast(o) && p.attacked_by(x, y, o)),
+                None => true,
+            };
+            p.cells[f] = moved;
+            p.cells[t] = taken;
+            if safe {
+                out.push(m);
+            }
+        }
+        let _ = &mut ksq;
+        out
+    }
+
+    /// `alive`, but a king that is attacked-by-test only needs the army to have one.
+    fn alive_fast(&self, seat: usize) -> bool {
+        self.alive(seat)
     }
 
     pub fn legal_moves(&self) -> Vec<Move> {
@@ -354,26 +373,136 @@ fn evaluate(pos: &Position, me: usize) -> i32 {
     e
 }
 
-struct Searcher {
-    me: usize,
-    deadline: Instant,
-    nodes: u64,
-    stopped: bool,
+const TT_BITS: usize = 20;
+
+/// A lock-free transposition table shared by the search threads: each slot holds the entry and
+/// `key ^ entry`, so a torn read from two threads fails the check instead of being trusted.
+struct Tt {
+    slots: Vec<[AtomicU64; 2]>,
 }
 
-impl Searcher {
+#[derive(Clone, Copy)]
+struct TtEntry {
+    score: i32,
+    depth: u8,
+    /// 0 exact, 1 lower bound, 2 upper bound.
+    bound: u8,
+    mv: Option<Move>,
+}
+
+impl Tt {
+    fn new() -> Tt {
+        Tt { slots: (0..1usize << TT_BITS).map(|_| [AtomicU64::new(0), AtomicU64::new(0)]).collect() }
+    }
+
+    fn probe(&self, key: u64) -> Option<TtEntry> {
+        let s = &self.slots[key as usize & ((1 << TT_BITS) - 1)];
+        let d = s[1].load(Ordering::Relaxed);
+        if s[0].load(Ordering::Relaxed) ^ d != key {
+            return None;
+        }
+        let mv = (d >> 42 & 1 == 1).then(|| Move {
+            from: (d >> 44 & 0xff) as u8,
+            to: (d >> 52 & 0xff) as u8,
+            promotion: d >> 43 & 1 == 1,
+        });
+        Some(TtEntry { score: d as u32 as i32, depth: (d >> 32 & 0xff) as u8, bound: (d >> 40 & 3) as u8, mv })
+    }
+
+    fn store(&self, key: u64, e: TtEntry) {
+        let mut d = u64::from(e.score as u32) | u64::from(e.depth) << 32 | u64::from(e.bound) << 40;
+        if let Some(m) = e.mv {
+            d |= 1 << 42 | u64::from(m.promotion) << 43 | u64::from(m.from) << 44 | u64::from(m.to) << 52;
+        }
+        let s = &self.slots[key as usize & ((1 << TT_BITS) - 1)];
+        s[1].store(d, Ordering::Relaxed);
+        s[0].store(key ^ d, Ordering::Relaxed);
+    }
+}
+
+fn zobrist() -> &'static Vec<u64> {
+    static Z: OnceLock<Vec<u64>> = OnceLock::new();
+    Z.get_or_init(|| {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        (0..(N * N + 1) * 80)
+            .map(|_| {
+                x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = x;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^ (z >> 31)
+            })
+            .collect()
+    })
+}
+
+fn hash_of(pos: &Position) -> u64 {
+    let z = zobrist();
+    let mut h = z[N * N * 80 + pos.turn];
+    for (i, &c) in pos.cells.iter().enumerate() {
+        if c != EMPTY && c != INVALID {
+            h ^= z[i * 80 + c as usize];
+        }
+    }
+    h
+}
+
+struct Searcher<'a> {
+    me: usize,
+    me_key: u64,
+    deadline: Instant,
+    stop: &'a AtomicBool,
+    tt: &'a Tt,
+    nodes: u64,
+    stopped: bool,
+    killers: Vec<[u16; 2]>,
+    history: Vec<i32>,
+}
+
+fn mkey(m: Move) -> u16 {
+    m.from as u16 * 196 + m.to as u16
+}
+
+impl<'a> Searcher<'a> {
+    fn new(me: usize, deadline: Instant, stop: &'a AtomicBool, tt: &'a Tt) -> Searcher<'a> {
+        Searcher {
+            me,
+            me_key: (me as u64 + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93),
+            deadline,
+            stop,
+            tt,
+            nodes: 0,
+            stopped: false,
+            killers: vec![[u16::MAX; 2]; 128],
+            history: vec![0; 196 * 196],
+        }
+    }
+
     fn tick(&mut self) {
         self.nodes += 1;
-        if self.nodes % 1024 == 0 && Instant::now() >= self.deadline {
+        if self.nodes % 512 == 0 && (Instant::now() >= self.deadline || self.stop.load(Ordering::Relaxed)) {
             self.stopped = true;
         }
     }
 
-    fn order(pos: &Position, moves: &mut [Move]) {
-        moves.sort_by_key(|m| {
+    /// Hash move first, then captures by value (cheap attackers first), killers, then history.
+    fn order(&self, pos: &Position, moves: &mut [Move], tt_move: Option<Move>, ply: usize) {
+        let killers = self.killers.get(ply).copied().unwrap_or([u16::MAX; 2]);
+        moves.sort_by_cached_key(|m| {
+            if Some(*m) == tt_move {
+                return i32::MIN;
+            }
             let victim = value(role_of(pos.cells[m.to as usize]));
             let attacker = value(role_of(pos.cells[m.from as usize]));
-            -(victim * 10 - attacker / 10 + if m.promotion { 800 } else { 0 })
+            let capture = pos.cells[m.to as usize] != EMPTY;
+            let mut score = if capture { 1_000_000 + victim * 10 - attacker / 10 } else { self.history[mkey(*m) as usize] };
+            if m.promotion {
+                score += 900_000;
+            }
+            if !capture && (mkey(*m) == killers[0] || mkey(*m) == killers[1]) {
+                score += 500_000;
+            }
+            -score
         });
     }
 
@@ -398,25 +527,64 @@ impl Searcher {
         if depth <= 0 {
             return self.quiesce(pos, alpha, beta, 2);
         }
-        Self::order(pos, &mut moves);
+        let key = hash_of(pos) ^ self.me_key;
+        let mut tt_move = None;
+        if let Some(e) = self.tt.probe(key) {
+            tt_move = e.mv;
+            if i32::from(e.depth) >= depth && e.score.abs() < MATE / 2 {
+                match e.bound {
+                    0 => return e.score,
+                    1 => alpha = alpha.max(e.score),
+                    _ => beta = beta.min(e.score),
+                }
+                if alpha >= beta {
+                    return e.score;
+                }
+            }
+        }
+        let (a0, b0) = (alpha, beta);
+        self.order(pos, &mut moves, tt_move, ply as usize);
         let maximising = pos.turn == self.me;
         let mut best = if maximising { -INF } else { INF };
+        let mut best_move = None;
         for m in moves {
+            let quiet = pos.cells[m.to as usize] == EMPTY && !m.promotion;
             let next = pos.play(m);
             let s = self.search(&next, depth - 1, alpha, beta, ply + 1);
             if self.stopped {
                 return 0;
             }
             if maximising {
-                best = best.max(s);
+                if s > best {
+                    best = s;
+                    best_move = Some(m);
+                }
                 alpha = alpha.max(s);
             } else {
-                best = best.min(s);
+                if s < best {
+                    best = s;
+                    best_move = Some(m);
+                }
                 beta = beta.min(s);
             }
             if alpha >= beta {
+                if quiet {
+                    let k = mkey(m);
+                    if let Some(slot) = self.killers.get_mut(ply as usize) {
+                        if slot[0] != k {
+                            slot[1] = slot[0];
+                            slot[0] = k;
+                        }
+                    }
+                    let h = &mut self.history[k as usize];
+                    *h = (*h + depth * depth).min(400_000);
+                }
                 break;
             }
+        }
+        let bound = if best <= a0 { 2 } else if best >= b0 { 1 } else { 0 };
+        if best.abs() < MATE / 2 {
+            self.tt.store(key, TtEntry { score: best, depth: depth.clamp(0, 255) as u8, bound, mv: best_move });
         }
         best
     }
@@ -440,10 +608,9 @@ impl Searcher {
         let mut caps: Vec<Move> = pos
             .legal_moves()
             .into_iter()
-            .filter(|m| role_of(pos.cells[m.to as usize]) > 0 || seat_of(pos.cells[m.to as usize]).is_some() || m.promotion)
             .filter(|m| pos.cells[m.to as usize] != EMPTY || m.promotion)
             .collect();
-        Self::order(pos, &mut caps);
+        self.order(pos, &mut caps, None, 127);
         for m in caps {
             let next = pos.play(m);
             let s = self.quiesce(&next, alpha, beta, budget - 1);
@@ -478,8 +645,29 @@ pub struct Line {
     pub mate: bool,
 }
 
-/// Iterative deepening for the player to move, up to `max_depth` plies or `budget`. After each
-/// finished depth `report` gets all root moves, best first.
+/// Helper threads only fill the shared table: they search the same root in a different order and
+/// depth so the main thread finds more of its work already done.
+fn helper(pos: &Position, root: &[Move], tt: &Tt, deadline: Instant, stop: &AtomicBool, id: usize, max_depth: u32) {
+    let mut s = Searcher::new(pos.turn, deadline, stop, tt);
+    let mut order: Vec<Move> = root.to_vec();
+    let n = order.len();
+    order.rotate_left(id % n.max(1));
+    let mut depth = 1 + (id as u32 % 2);
+    while depth <= max_depth + 2 && !s.stopped {
+        for &m in &order {
+            let next = pos.play(m);
+            let _ = s.search(&next, depth as i32 - 1, -INF, INF, 1);
+            if s.stopped {
+                return;
+            }
+        }
+        depth += 1;
+    }
+}
+
+/// Iterative deepening for the player to move, up to `max_depth` plies or `budget`, on several
+/// threads sharing one transposition table. After each finished depth `report` gets all root
+/// moves, best first.
 pub fn search(
     pos: &Position,
     max_depth: u32,
@@ -492,40 +680,51 @@ pub fn search(
     if root.is_empty() {
         return;
     }
-    Searcher::order(pos, &mut root);
     let start = Instant::now();
-    let mut s = Searcher { me, deadline: start + budget, nodes: 0, stopped: false };
-    for depth in 1..=max_depth.max(1) {
-        let mut lines: Vec<Line> = Vec::with_capacity(root.len());
-        for &m in &root {
-            if cancelled() {
-                return;
-            }
-            let next = pos.play(m);
-            let mut v = s.search(&next, depth as i32 - 1, -INF, INF, 1);
-            if s.stopped {
-                return;
-            }
-            let capture = pos.cells[m.to as usize] != EMPTY;
-            let opp_checked = (0..4).any(|o| o != me && next.alive(o) && next.in_check(o));
-            let mut mate = false;
-            for o in 0..4 {
-                if o != me && next.alive(o) && next.in_check(o) && next.legal_moves_for(o).is_empty() {
-                    mate = true;
+    let deadline = start + budget;
+    let tt = Tt::new();
+    let stop = AtomicBool::new(false);
+    let helpers = std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(2).min(6);
+    std::thread::scope(|sc| {
+        for id in 1..=helpers {
+            let (tt, stop, root) = (&tt, &stop, root.clone());
+            sc.spawn(move || helper(pos, &root, tt, deadline, stop, id, max_depth));
+        }
+        let mut s = Searcher::new(me, deadline, &stop, &tt);
+        s.order(pos, &mut root, None, 0);
+        'deepen: for depth in 1..=max_depth.max(1) {
+            let mut lines: Vec<Line> = Vec::with_capacity(root.len());
+            for &m in &root {
+                if cancelled() {
+                    break 'deepen;
                 }
+                let next = pos.play(m);
+                let mut v = s.search(&next, depth as i32 - 1, -INF, INF, 1);
+                if s.stopped {
+                    break 'deepen;
+                }
+                let capture = pos.cells[m.to as usize] != EMPTY;
+                let opp_checked = (0..4).any(|o| o != me && next.alive(o) && next.in_check(o));
+                let mut mate = false;
+                for o in 0..4 {
+                    if o != me && next.alive(o) && next.in_check(o) && next.legal_moves_for(o).is_empty() {
+                        mate = true;
+                    }
+                }
+                if mate {
+                    v += 2000;
+                }
+                lines.push(Line { mv: m, score: v, depth, check: opp_checked, capture, mate });
             }
-            if mate {
-                v += 2000;
+            lines.sort_by_key(|l| -l.score);
+            root = lines.iter().map(|l| l.mv).collect();
+            report(depth, lines);
+            if Instant::now() >= deadline {
+                break;
             }
-            lines.push(Line { mv: m, score: v, depth, check: opp_checked, capture, mate });
         }
-        lines.sort_by_key(|l| -l.score);
-        root = lines.iter().map(|l| l.mv).collect();
-        report(depth, lines);
-        if Instant::now() >= s.deadline {
-            return;
-        }
-    }
+        stop.store(true, Ordering::Relaxed);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -735,5 +934,16 @@ mod tests {
         // Nothing to win yet: no move should drop material for free.
         assert!(lines[0].score >= lines[19].score);
         assert!(!lines[0].capture);
+    }
+
+    #[test]
+    fn deeper_search_in_the_same_time() {
+        let mut p = Position::start();
+        p.turn = 3;
+        let begin = Instant::now();
+        let mut depth = 0;
+        search(&p, 14, Duration::from_millis(2500), &|| false, |d, _| depth = d);
+        eprintln!("depth {depth} in {:?}", begin.elapsed());
+        assert!(depth >= 5, "reached only depth {depth}");
     }
 }
