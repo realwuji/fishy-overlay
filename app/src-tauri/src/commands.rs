@@ -55,6 +55,58 @@ pub async fn list_capture_targets() -> Result<Vec<CaptureTarget>, String> {
     .await?
 }
 
+/// A picture of what Fishy captures, for marking the board area: a PNG data URL, scaled down to
+/// at most 1600 px wide, with the captured size in pixels.
+#[tauri::command]
+pub async fn capture_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let wanted = state.settings.get().capture.target_id;
+    blocking(move || -> Result<Snapshot, String> {
+        use base64_lite::encode;
+        let targets = list_targets().map_err(|e| e.to_string())?;
+        let target = crate::session::resolve_target(&targets, wanted.as_deref())
+            .ok_or_else(|| "No screen or window to capture. Pick a capture target first.".to_string())?;
+        if !has_permission() {
+            return Err("Screen recording permission is missing. Grant it in the Permission card first.".to_string());
+        }
+        let f = fishy_vision::grab(&target.id).map_err(|e| e.to_string())?;
+        let img = image::RgbaImage::from_raw(f.width, f.height, f.rgba)
+            .ok_or_else(|| "The captured picture was malformed.".to_string())?;
+        let img = if f.width > 1600 {
+            let h = (u64::from(f.height) * 1600 / u64::from(f.width)).max(1) as u32;
+            image::imageops::resize(&img, 1600, h, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        Ok(Snapshot { data_url: format!("data:image/png;base64,{}", encode(&png)), width: f.width, height: f.height })
+    })
+    .await?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+mod base64_lite {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    pub fn encode(data: &[u8]) -> String {
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+        for c in data.chunks(3) {
+            let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+            out.push(T[(n >> 18) as usize & 63] as char);
+            out.push(T[(n >> 12) as usize & 63] as char);
+            out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        }
+        out
+    }
+}
+
 #[tauri::command]
 pub async fn start_session(state: State<'_, AppState>) -> Result<SessionStatus, String> {
     let session = state.session.clone();

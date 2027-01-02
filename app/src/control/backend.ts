@@ -257,3 +257,14 @@ export async function setOverlayEditable(editable: boolean): Promise<void> {
   overlayStore.set({ ...overlayStore.get(), editable });
   try { if (inTauri()) await call('set_click_through', { enabled: !editable }); } catch (err) { fail(err); }
 }
+
+export interface Snapshot { dataUrl: string; width: number; height: number }
+
+/** A picture of what Fishy captures, for marking the board area. */
+export async function captureSnapshot(): Promise<Snapshot | null> {
+  try {
+    if (inTauri()) return await call('capture_snapshot');
+    toast('Marking the board needs the desktop app.', { kind: 'warn' });
+    return null;
+  } catch (err) { fail(err); return null; }
+}

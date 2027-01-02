@@ -147,6 +147,33 @@ pub struct PeekSettings {
     pub extra: Map<String, Value>,
 }
 
+/// Where the user drew the board, as fractions of the captured picture: `x`, `y` of the top-left
+/// corner and `size` (the side) as a fraction of the picture's width.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomBoardSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "CustomBoardSettings::default_x")]
+    pub x: f64,
+    #[serde(default = "CustomBoardSettings::default_y")]
+    pub y: f64,
+    #[serde(default = "CustomBoardSettings::default_size")]
+    pub size: f64,
+}
+
+impl CustomBoardSettings {
+    fn default_x() -> f64 { 0.25 }
+    fn default_y() -> f64 { 0.1 }
+    fn default_size() -> f64 { 0.5 }
+}
+
+impl Default for CustomBoardSettings {
+    fn default() -> Self {
+        CustomBoardSettings { enabled: false, x: 0.25, y: 0.1, size: 0.5 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -157,6 +184,9 @@ pub struct Settings {
     pub crazyhouse: bool,
     #[serde(default)]
     pub four_player: bool,
+    /// Custom board mode: the user marks the board area; moves are followed from the start position.
+    #[serde(default)]
+    pub custom_board: CustomBoardSettings,
     pub engine: EngineSettings,
     pub capture: CaptureSettings,
     pub hotkeys: HotkeySettings,
@@ -177,6 +207,7 @@ pub fn default_json() -> Value {
         "site": "chessCom",
         "crazyhouse": false,
         "fourPlayer": false,
+        "customBoard": { "enabled": false, "x": 0.25, "y": 0.1, "size": 0.5 },
         "arrows": {
             "show": true, "count": 3, "style": "classic", "curveKnightMoves": true,
             "opacity": 0.85, "widthScale": 1, "glow": true, "animate": true,
@@ -282,6 +313,11 @@ impl Settings {
         self.peek.fade_ms = self.peek.fade_ms.clamp(PEEK_FADE_MIN_MS, PEEK_FADE_MAX_MS);
         self.peek.auto_hide_sec = self.peek.auto_hide_sec.min(PEEK_AUTOHIDE_MAX_SEC);
         self.capture.fps = self.capture.fps.clamp(FPS_MIN, FPS_MAX);
+        let cb = &mut self.custom_board;
+        let finite = |v: f64, d: f64| if v.is_finite() { v } else { d };
+        cb.x = finite(cb.x, 0.25).clamp(0.0, 1.0);
+        cb.y = finite(cb.y, 0.1).clamp(0.0, 1.0);
+        cb.size = finite(cb.size, 0.5).clamp(0.05, 1.0);
         if self.capture.target_id.as_deref().is_some_and(str::is_empty) {
             self.capture.target_id = None;
         }

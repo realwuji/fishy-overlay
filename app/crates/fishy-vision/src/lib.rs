@@ -5,6 +5,7 @@
 //! signatures or serde field names (they mirror `app/src/shared/types.ts`).
 
 pub mod capture;
+pub mod custom;
 pub mod detect;
 pub mod labels;
 pub mod orient;

@@ -126,6 +126,10 @@ export function sanitize(raw: unknown): Settings {
     site: oneOf(r.site, SITES, D.site),
     crazyhouse: bool(r.crazyhouse, D.crazyhouse),
     fourPlayer: bool(r.fourPlayer, D.fourPlayer),
+    customBoard: (() => {
+      const c = (r.customBoard ?? {}) as Record<string, unknown>;
+      return { enabled: bool(c.enabled, D.customBoard.enabled), x: num(c.x, 0, 1, D.customBoard.x), y: num(c.y, 0, 1, D.customBoard.y), size: num(c.size, 0.05, 1, D.customBoard.size) };
+    })(),
     arrows: {
       show: bool(a.show, D.arrows.show),
       count: num(a.count, 1, 5, D.arrows.count, true),

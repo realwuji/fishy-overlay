@@ -643,3 +643,12 @@ body::before {
 .pv-dot { width: .8rem; height: .8rem; transition: background var(--t), transform var(--t), width var(--t) var(--ease); }
 .pv-dot.on { width: 2rem; border-radius: 1rem; background: var(--grad); transform: none; }
 .quick { padding: .5rem .2rem; }
+
+/* Custom board marking */
+.mark-modal { width: min(94vw, 980px); max-height: 92vh; display: flex; flex-direction: column; gap: 10px; }
+.mark-stage { position: relative; cursor: crosshair; touch-action: none; user-select: none; overflow: hidden; border-radius: 10px; border: 1px solid var(--line, rgba(255,255,255,.14)); line-height: 0; }
+.mark-img { width: 100%; height: auto; display: block; pointer-events: none; }
+.mark-box { position: absolute; border: 2px solid #22d3ee; background: rgba(34,211,238,.10); pointer-events: none; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); }
+.mark-line { position: absolute; background: rgba(34,211,238,.55); pointer-events: none; }
+.mark-line.v { top: 0; bottom: 0; width: 1px; }
+.mark-line.h { left: 0; right: 0; height: 1px; }

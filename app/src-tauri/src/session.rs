@@ -405,6 +405,8 @@ struct Worker {
     fourp_tracker: fourp_mode::Tracker,
     fourp_analyser: fourp_mode::Analyser,
     fourp_active: bool,
+    custom_tracker: fishy_vision::custom::CustomTracker,
+    custom_active: bool,
 
     /// Capture-side problem (permission, vanished target, grab error); cleared by a good capture.
     capture_problem: Option<String>,
@@ -472,6 +474,8 @@ impl Worker {
             fourp_tracker: fourp_mode::Tracker::new(),
             fourp_analyser: fourp_mode::Analyser::new(ctx.app.clone()),
             fourp_active: false,
+            custom_tracker: fishy_vision::custom::CustomTracker::new(),
+            custom_active: false,
             capture_problem: None,
             note: None,
             published: None,
@@ -933,6 +937,12 @@ impl Worker {
         if self.fourp_active {
             self.leave_four_player();
         }
+        if self.cfg.custom_board.enabled {
+            return self.process_frame_custom(frame);
+        }
+        if self.custom_active {
+            self.leave_custom();
+        }
         if force_detect {
             self.rect = None;
         }
@@ -1109,6 +1119,64 @@ impl Worker {
             confidence: if followed.tracking { 1.0 } else { 0.0 },
             calibrated: true,
         }
+    }
+
+    /// Custom board mode: the board is where the user drew it; moves are followed from the
+    /// standard starting position by which squares change, so any look of board works.
+    fn process_frame_custom(&mut self, frame: &Frame) -> BoardState {
+        use fishy_vision::custom::rect_from_norm;
+        self.custom_active = true;
+        let cb = self.cfg.custom_board.clone();
+        let Some(rect) = rect_from_norm(cb.x as f32, cb.y as f32, cb.size as f32, frame.width, frame.height) else {
+            self.board_found = false;
+            self.tracking = false;
+            self.set_note(Some("The marked board area does not fit the captured picture. Mark it again in Overview.".to_string()));
+            return self.no_board_state();
+        };
+        self.board_found = true;
+        let forced = match self.cfg.capture.orientation {
+            OrientationMode::White => Some(Orientation::White),
+            OrientationMode::Black => Some(Orientation::Black),
+            OrientationMode::Auto => None,
+        };
+        let had_game = self.custom_tracker.position().is_some();
+        let out = self.custom_tracker.update(frame, &rect, forced);
+        let shown = self.note.as_ref().map(|n| n.0.as_str());
+        if out.note.is_some() && shown != out.note.as_deref() {
+            self.set_note(out.note.clone());
+        } else if out.note.is_none() && had_game != self.custom_tracker.position().is_some() {
+            self.set_note(None);
+        }
+        self.tracking = out.state == TrackState::Tracking;
+        if self.tracking
+            && self.engine_ready()
+            && let Some(fen) = out.fen.as_deref()
+            && self.last_fen.as_deref() != Some(fen)
+        {
+            self.start_analysis(fen.to_string());
+        }
+        let overlay = self.overlay_rect.unwrap_or(LogicalRect {
+            x: frame.origin_x as f64,
+            y: frame.origin_y as f64,
+            width: frame.width as f64 / f64::from(frame.scale.max(0.01)),
+            height: frame.height as f64 / f64::from(frame.scale.max(0.01)),
+        });
+        BoardState {
+            geometry: Some(board_to_overlay(&rect, FrameSpace::from(frame), &overlay, out.orientation.unwrap_or(Orientation::White))),
+            fen: out.fen,
+            last_move: out.last_move,
+            confidence: if out.state == TrackState::Tracking { 1.0 } else { 0.0 },
+            state: out.state,
+            calibrated: true,
+        }
+    }
+
+    fn leave_custom(&mut self) {
+        self.custom_active = false;
+        self.custom_tracker.reset();
+        self.last_fen = None;
+        self.rect = None;
+        self.last_detect = None;
     }
 
     fn leave_four_player(&mut self) {
@@ -1321,6 +1389,9 @@ impl Worker {
                 None if self.engine_boot.is_some() => self.pending_config = Some(new_cfg),
                 None => self.recover_engine("engine is not running"),
             }
+        }
+        if new.custom_board != old.custom_board {
+            self.leave_custom();
         }
         if new.four_player != old.four_player || new.site != old.site {
             self.leave_four_player();

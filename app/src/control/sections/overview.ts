@@ -4,8 +4,9 @@ import { BOARD_THEMES } from '../preview';
 import {
   analysisStore, boardStore, calibrate, calibrateFromPosition, resetPieces, currentPhase, startingStore, targetsLoadingStore, openPermissionSettings, overlayStore, redetect, refreshTargets, requestPermission,
   resumeFromFen, setOverlayEditable, setOverlayVisible, startSession, statusStore, stopSession, targetsStore,
-  setPeek,
+  setPeek, captureSnapshot,
 } from '../backend';
+import { markBoard } from '../ui/boardmark';
 import { h, icon, isMac, spinner } from '../dom';
 import { checkFen } from '../sanitize';
 import { edit, getSettings } from '../store';
@@ -294,6 +295,30 @@ function calibrateCard(): HTMLElement {
       button('Reset to built-in pieces', () => { void resetPieces(); }, { cls: 'sm ghost', title: 'Forget your saved calibration for this site, for example after a mistyped FEN' })));
 }
 
+function customBoardCard(): HTMLElement {
+  const status = h('p', { class: 'help' });
+  const render = () => {
+    const c = getSettings().customBoard;
+    status.textContent = c.enabled
+      ? `Board marked at ${Math.round(c.x * 100)}% across, ${Math.round(c.y * 100)}% down, ${Math.round(c.size * 100)}% wide. Start a session with the pieces in the starting position; Fishy then remembers where every piece goes.`
+      : 'Off. Fishy finds the board by itself.';
+  };
+  reg(render);
+  const mark = async () => {
+    const snap = await captureSnapshot();
+    if (!snap) return;
+    const c = getSettings().customBoard;
+    const a = await markBoard(snap, c.enabled ? { x: c.x, y: c.y, size: c.size } : null);
+    if (a) edit((d) => { d.customBoard = { enabled: true, x: a.x, y: a.y, size: a.size }; });
+  };
+  return card({ title: 'Custom board', desc: 'For any board Fishy does not recognise: draw a square over the board once. Works from the normal starting position only; Fishy watches which squares change and remembers where the pieces are. Works with any board and piece style.' },
+    field('Custom board mode', 'When on, the marked area is used instead of automatic board finding. Choose White or Black under Capture if the bottom colour is not detected.', toggle(at<boolean>('customBoard.enabled'), { label: 'Use marked board' })),
+    h('div', { class: 'btn-row' },
+      button('Mark the board on screen', () => { void mark(); }, { cls: 'primary', icon: 'target', title: 'Takes a picture of the capture target and lets you drag a square over the board' }),
+      button('Turn off', () => edit((d) => { d.customBoard.enabled = false; }), { cls: 'ghost' })),
+    status);
+}
+
 function permissionCard(): HTMLElement {
   const body = h('div');
   const render = () => {
@@ -402,6 +427,7 @@ export function overviewSection(): HTMLElement {
       field('Site preset', 'Pick where you play. Fishy already knows these boards and pieces; Other works on any board after one calibration.', siteTiles(), { stack: true }),
       field('Crazyhouse', 'Captured pieces go to your pocket and can be dropped on any empty square. Fishy reads the pockets beside the board, follows drops, and suggests them. Turn it off for normal games. chess.com only.', toggle(at<boolean>('crazyhouse'), { label: 'Crazyhouse' }), { hidden: () => getSettings().site !== 'chessCom' }),
       field('Four-player chess', 'chess.com four-player free-for-all on the 14x14 board. Fishy reads all four armies, follows every move and suggests your best move (a quick search, so weaker than Stockfish). Turn it off for normal games. chess.com only.', toggle(at<boolean>('fourPlayer'), { label: 'Four-player' }), { hidden: () => getSettings().site !== 'chessCom' })),
+    customBoardCard(),
     calibrateCard(),
     permissionCard(),
     overlayCard(),

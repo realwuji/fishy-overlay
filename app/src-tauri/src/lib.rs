@@ -93,6 +93,7 @@ pub fn run() {
             commands::set_settings,
             commands::reset_settings,
             commands::list_capture_targets,
+            commands::capture_snapshot,
             commands::start_session,
             commands::stop_session,
             commands::get_status,

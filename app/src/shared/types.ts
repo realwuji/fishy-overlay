@@ -112,6 +112,8 @@ export interface Settings {
   crazyhouse: boolean;
   /** chess.com four-player chess (14x14 board, free-for-all). chess.com only. */
   fourPlayer: boolean;
+  /** Custom board mode: the board area the user drew (fractions of the captured picture; size is of its width). */
+  customBoard: { enabled: boolean; x: number; y: number; size: number };
   arrows: {
     show: boolean;
     count: number;                 // 1..5 candidate arrows drawn
@@ -186,6 +188,7 @@ export interface Commands {
   set_settings(args: { settings: Settings }): Settings;
   reset_settings(): Settings;
   list_capture_targets(): CaptureTarget[];
+  capture_snapshot(): { dataUrl: string; width: number; height: number }; // picture of the capture target, for marking the board
   start_session(): SessionStatus;
   stop_session(): SessionStatus;
   get_status(): SessionStatus;

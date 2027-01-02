@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   site: 'chessCom',
   crazyhouse: false,
   fourPlayer: false,
+  customBoard: { enabled: false, x: 0.25, y: 0.1, size: 0.5 },
   arrows: {
     show: true, count: 3, style: 'classic', curveKnightMoves: true,
     opacity: 0.85, widthScale: 1, glow: true, animate: true,
