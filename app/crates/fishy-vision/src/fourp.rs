@@ -150,30 +150,34 @@ pub fn detect_debug(f: &Frame) -> String {
 /// Grey squares in the middle of the edges and none in the cut corners.
 pub fn verify(f: &Frame, b: &Board4) -> bool {
     let c = b.cell();
-    let grey_share = |cx: usize, cy: usize| -> f32 {
-        // cx, cy: cell column and row counted from the top-left of the screen.
-        let (mut grey, mut tot) = (0u32, 0u32);
+    // Share of a cell's pixels that satisfy `test`; cx, cy count cells from the board's top-left.
+    let share = |cx: usize, cy: usize, test: &dyn Fn([f32; 3]) -> bool| -> f32 {
+        let (mut hit, mut tot) = (0u32, 0u32);
         let (x0, y0) = (b.x + cx as f32 * c, b.y + cy as f32 * c);
         for j in 0..8 {
             for i in 0..8 {
                 let (x, y) = (x0 + (i as f32 + 0.5) / 8.0 * c, y0 + (j as f32 + 0.5) / 8.0 * c);
                 tot += 1;
-                if is_grey_square(px(f, x as i64, y as i64)) {
-                    grey += 1;
+                if test(px(f, x as i64, y as i64)) {
+                    hit += 1;
                 }
             }
         }
-        grey as f32 / tot as f32
+        hit as f32 / tot as f32
     };
+    let grey_share = |cx: usize, cy: usize| share(cx, cy, &is_grey_square);
+    // A square of the board: grey, or a highlighted (tinted) light square, or a piece.
+    let bright_share = |cx: usize, cy: usize| share(cx, cy, &|c| c.iter().cloned().fold(f32::MAX, f32::min) > 110.0);
     for &(cx, cy) in &[(1, 1), (12, 1), (1, 12), (12, 12), (0, 0), (13, 13)] {
         if grey_share(cx, cy) > 0.15 {
             return false;
         }
     }
-    // Every valid square has a grey background or a piece on it: the middle of the board is grey.
-    let mid = grey_share(6, 6) + grey_share(7, 7) + grey_share(6, 7) + grey_share(7, 6);
-    let edges = grey_share(6, 1) + grey_share(1, 6) + grey_share(12, 7) + grey_share(7, 12);
-    mid > 1.0 && edges > 0.2
+    // The middle of the board and the middle of each edge are bright squares (grey or highlighted).
+    let mid = bright_share(6, 6) + bright_share(7, 7) + bright_share(6, 7) + bright_share(7, 6);
+    let edges = bright_share(6, 1) + bright_share(1, 6) + bright_share(12, 7) + bright_share(7, 12);
+    mid > 2.0 && edges > 1.6
+
 }
 
 /// The square's own colour: the median of its four corner patches.

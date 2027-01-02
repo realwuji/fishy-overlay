@@ -90,3 +90,17 @@ fn reads_a_board_inside_a_browser_page_with_green_at_the_bottom() {
     // Four cells at the top are hidden behind the "Looking for the board" toast in this capture.
     assert!(r.unknown <= 4, "{}", r.unknown);
 }
+
+#[test]
+fn finds_a_sparse_midgame_board_with_highlights_in_the_middle() {
+    let img = image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/assets/fourp_midgame.png")).unwrap().to_rgba8();
+    let (w, h) = img.dimensions();
+    let f = Frame { width: w, height: h, rgba: img.into_raw(), origin_x: 0, origin_y: 0, scale: 1.0 };
+    let b = detect(&f).expect("midgame board");
+    assert!((b.x - 101.0).abs() < 4.0 && (b.y - 30.0).abs() < 4.0 && (b.size - 1680.0).abs() < 6.0, "{b:?}");
+    let r = read(&f, &b);
+    assert_eq!(COLOUR_NAMES[r.bottom_colour], "red");
+    // Yellow, blue, red and green armies are all on the board; grey pieces are out of the game.
+    assert!(r.cells.iter().any(|&c| c == 2), "grey pieces are read as dead");
+    assert!(r.pieces > 30);
+}
